@@ -121,6 +121,11 @@ test('values from an older release (no priorityClasses map, as --reuse-values gi
   assert.match(out, /\nvalue: 1000\n/);
 });
 
+test('a priority value of 0 is kept, not replaced by the default', () => {
+  const values = ofKind(render([...prioritized, 'priorityClasses.database.value=0', 'priorityClasses.serving.value=0']), 'PriorityClass').map(d => field(d, /\nvalue: (-?\d+)/));
+  assert.deepEqual(values, ['0', '0']);
+});
+
 test('a set priorityClassName still wins over the chart classes', () => {
   const out = render(['priorityClassName=synthetic-class', ...prioritized]);
   assert.ok(workloads(out).every(w => w.priorityClass === 'synthetic-class'));

@@ -10,27 +10,31 @@ cd "$(dirname "$0")/.."
 
 fail=0
 
-# check <description> <expected> <file> <grep-pattern>: the first matching line must carry the expected number.
+# check <description> <file> <grep-pattern> <expected>...: the first matching line must carry each expected value.
 check() {
-  local what="$1" expected="$2" file="$3" pattern="$4" line lineno
+  local what="$1" file="$2" pattern="$3" hit line lineno expected
+  shift 3
   if [ ! -f "$file" ]; then
     echo "::error::$file missing — cannot verify $what"
     fail=1
     return
   fi
-  line="$(grep -E "$pattern" "$file" | head -1 || true)"
-  lineno="$(grep -nE "$pattern" "$file" | head -1 | cut -d: -f1 || true)"
-  if [ -z "$line" ]; then
+  hit="$(grep -nE "$pattern" "$file" | head -1 || true)"
+  if [ -z "$hit" ]; then
     echo "::error::$file: no line matching /$pattern/ — $what is not wired at all"
     fail=1
     return
   fi
-  if printf '%s' "$line" | grep -qE "(^|[^0-9A-Za-z_])${expected}([^0-9A-Za-z_]|$)"; then
-    echo "  ✓ $what → $file ($expected)"
-  else
-    echo "::error::$file:${lineno}: $what should be $expected, found: $line"
-    fail=1
-  fi
+  lineno="${hit%%:*}"
+  line="${hit#*:}"
+  for expected in "$@"; do
+    if printf '%s' "$line" | grep -qE "(^|[^0-9A-Za-z_])${expected}([^0-9A-Za-z_]|$)"; then
+      echo "  ✓ $what → $file ($expected)"
+    else
+      echo "::error::$file:${lineno}: $what should be $expected, found: $line"
+      fail=1
+    fi
+  done
 }
 
 echo "Cluster size (ci/cluster-defaults.env):"
@@ -44,28 +48,19 @@ if [ "$ANYRAY_NODE_COUNT" -gt "$ANYRAY_NODE_MAX_COUNT" ]; then
   fail=1
 fi
 
-check "AKS node VM size" "$ANYRAY_AKS_NODE_VM_SIZE" azure/deploy.sh '^NODE_VM_SIZE='
-check "AKS initial node count" "$ANYRAY_NODE_COUNT" azure/deploy.sh '^NODE_COUNT='
-check "AKS node ceiling" "$ANYRAY_NODE_MAX_COUNT" azure/deploy.sh '^NODE_MAX_COUNT='
-check "AKS node ceiling (header)" "$ANYRAY_NODE_MAX_COUNT" azure/deploy.sh '^#   NODE_MAX_COUNT'
-check "AKS VM size (header)" "$ANYRAY_AKS_NODE_VM_SIZE" azure/deploy.sh '^#   NODE_VM_SIZE'
-check "AKS node VM size (README)" "$ANYRAY_AKS_NODE_VM_SIZE" azure/README.md '^\| `NODE_VM_SIZE`'
-check "AKS initial node count (README)" "$ANYRAY_NODE_COUNT" azure/README.md '^\| `NODE_COUNT`'
-check "AKS node ceiling (README)" "$ANYRAY_NODE_MAX_COUNT" azure/README.md '^\| `NODE_MAX_COUNT`'
-check "AKS node vCPU (README)" "$ANYRAY_NODE_VCPU" azure/README.md '^\| `NODE_VM_SIZE`'
-
-check "chart README prerequisite nodes" "$ANYRAY_NODE_COUNT" helm/README.md '^- For the default pods: a cluster of [0-9]+ nodes'
-check "chart README prerequisite vCPU" "$ANYRAY_NODE_VCPU" helm/README.md '^- For the default pods: a cluster of [0-9]+ nodes'
-check "chart README prerequisite memory" "$ANYRAY_NODE_MEMORY_GIB" helm/README.md '^- For the default pods: a cluster of [0-9]+ nodes'
-check "chart README prerequisite ceiling" "$ANYRAY_NODE_MAX_COUNT" helm/README.md '^- For the default pods: a cluster of [0-9]+ nodes'
-check "chart README scaling nodes" "$ANYRAY_NODE_COUNT" helm/README.md '^The default pods are sized for'
-check "chart README scaling vCPU" "$ANYRAY_NODE_VCPU" helm/README.md '^The default pods are sized for'
-check "chart README scaling memory" "$ANYRAY_NODE_MEMORY_GIB" helm/README.md '^The default pods are sized for'
-check "chart README scaling ceiling" "$ANYRAY_NODE_MAX_COUNT" helm/README.md '^The default pods are sized for'
-
-check "chart notes nodes at the start" "$ANYRAY_NODE_COUNT" helm/templates/NOTES.txt '^Capacity: '
-check "chart notes node ceiling" "$ANYRAY_NODE_MAX_COUNT" helm/templates/NOTES.txt '^Capacity: '
-check "chart notes node vCPU" "$ANYRAY_NODE_VCPU" helm/templates/NOTES.txt '^Capacity: '
+check "AKS node VM size" azure/deploy.sh '^NODE_VM_SIZE=' "$ANYRAY_AKS_NODE_VM_SIZE"
+check "AKS initial node count" azure/deploy.sh '^NODE_COUNT=' "$ANYRAY_NODE_COUNT"
+check "AKS node ceiling" azure/deploy.sh '^NODE_MAX_COUNT=' "$ANYRAY_NODE_MAX_COUNT"
+check "AKS node ceiling (header)" azure/deploy.sh '^#   NODE_MAX_COUNT' "$ANYRAY_NODE_MAX_COUNT"
+check "AKS VM size (header)" azure/deploy.sh '^#   NODE_VM_SIZE' "$ANYRAY_AKS_NODE_VM_SIZE"
+check "AKS node VM size (README)" azure/README.md '^\| `NODE_VM_SIZE`' "$ANYRAY_AKS_NODE_VM_SIZE" "$ANYRAY_NODE_VCPU"
+check "AKS initial node count (README)" azure/README.md '^\| `NODE_COUNT`' "$ANYRAY_NODE_COUNT"
+check "AKS node ceiling (README)" azure/README.md '^\| `NODE_MAX_COUNT`' "$ANYRAY_NODE_MAX_COUNT"
+check "chart README prerequisite" helm/README.md '^- For the default pods: a cluster of [0-9]+ nodes' \
+  "$ANYRAY_NODE_COUNT" "$ANYRAY_NODE_VCPU" "$ANYRAY_NODE_MEMORY_GIB" "$ANYRAY_NODE_MAX_COUNT"
+check "chart README scaling" helm/README.md '^The default pods are sized for' \
+  "$ANYRAY_NODE_COUNT" "$ANYRAY_NODE_VCPU" "$ANYRAY_NODE_MEMORY_GIB" "$ANYRAY_NODE_MAX_COUNT"
+check "chart notes" helm/templates/NOTES.txt '^Capacity: ' "$ANYRAY_NODE_COUNT" "$ANYRAY_NODE_MAX_COUNT" "$ANYRAY_NODE_VCPU"
 
 if [ "$fail" -ne 0 ]; then
   echo

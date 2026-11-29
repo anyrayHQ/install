@@ -56,7 +56,9 @@ wait_for() {
 
 live_pods() { k -n "$NS" get pods -o json | jq '[.items[] | select(.metadata.deletionTimestamp == null)]'; }
 not_running() { live_pods | jq -r '.[] | select(.status.phase != "Running") | .metadata.name'; }
-all_running() { [ "$(live_pods | jq 'length')" -gt 0 ] && [ -z "$(not_running)" ]; }
+all_running() { live_pods | jq -e 'length > 0 and all(.[]; .status.phase == "Running")' >/dev/null; }
+gateway_pods() { live_pods | jq "[.[] | select(.metadata.name | startswith(\"anyray-gateway-\")) | select(.status.phase == \"$1\")] | length"; }
+pg() { k -n "$NS" get pod anyray-postgres-0 -o "jsonpath={$1}"; }
 replicas_are() { [ "$(k -n "$NS" get deploy "$1" -o jsonpath='{.status.availableReplicas}')" = "$2" ]; }
 show_pending() {
   k -n "$NS" get pods -o wide
@@ -175,22 +177,21 @@ spec:
     - {name: ballast, image: registry.k8s.io/pause:3.10, resources: {requests: {cpu: ${ballast}m}}}
 YAML
 k -n "$NS" scale deploy/anyray-gateway --replicas=2 >/dev/null
-waiting_gateway() { live_pods | jq -e '[.[] | select(.metadata.name | startswith("anyray-gateway-")) | select(.status.phase == "Pending")] | length == 1' >/dev/null; }
+waiting_gateway() { [ "$(gateway_pods Pending)" = 1 ]; }
 wait_for 60 waiting_gateway || { echo "the second gateway pod is not waiting"; show_pending; exit 1; }
-old_uid="$(k -n "$NS" get pod anyray-postgres-0 -o jsonpath='{.metadata.uid}')"
+old_uid="$(pg .metadata.uid)"
 # Postgres leaves (a node drain, an eviction) and the gateway pod that waits takes its room.
 k -n "$NS" scale statefulset/anyray-postgres --replicas=0 >/dev/null
-gateway_took_room() { [ "$(live_pods | jq '[.[] | select(.metadata.name | startswith("anyray-gateway-")) | select(.status.phase == "Running")] | length')" = 2 ]; }
+gateway_took_room() { [ "$(gateway_pods Running)" = 2 ]; }
 wait_for 60 gateway_took_room || { echo "the waiting gateway pod did not take the room Postgres left"; show_pending; exit 1; }
 k -n "$NS" scale statefulset/anyray-postgres --replicas=1 >/dev/null
 postgres_back() {
-  [ "$(k -n "$NS" get pod anyray-postgres-0 -o jsonpath='{.status.phase}')" = Running ] \
-    && [ "$(k -n "$NS" get pod anyray-postgres-0 -o jsonpath='{.metadata.uid}')" != "$old_uid" ]
+  [ "$(pg .status.phase)" = Running ] && [ "$(pg .metadata.uid)" != "$old_uid" ]
 }
 if wait_for 60 postgres_back; then
   ok "Postgres came back although a gateway pod had taken its room"
 else
-  bad "Postgres is still $(k -n "$NS" get pod anyray-postgres-0 -o jsonpath='{.status.phase}') after the gateway pod took its room"
+  bad "Postgres is still $(pg .status.phase) after the gateway pod took its room"
   show_pending
 fi
 

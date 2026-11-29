@@ -8,13 +8,20 @@ const cluster = Object.fromEntries(readFileSync(envFile, 'utf8').split('\n').fil
 const node = { cpu: Number(cluster.ANYRAY_NODE_USABLE_CPU_M), mem: Number(cluster.ANYRAY_NODE_USABLE_MEMORY_MI) };
 const startNodes = Number(cluster.ANYRAY_NODE_COUNT);
 const maxNodes = Number(cluster.ANYRAY_NODE_MAX_COUNT);
-const GATEWAY_CONNECTIONS = 24;
-const OPTIMIZER_CONNECTIONS = 8;
+const perPodConnections = { gateway: 24, inference: 24, optimizer: 8 };
 
-const helm = values => spawnSync('helm', ['template', 'fit-test', 'helm', '--set', 'host=anyray.example.com', '--set', 'postgres.storage=150Gi', ...values.flatMap(v => ['--set', v])], { encoding: 'utf8' });
-const render = values => { const r = helm(values); assert.equal(r.status, 0, r.stderr); return r.stdout; };
+const helm = (values, extra = []) => spawnSync('helm', ['template', 'fit-test', 'helm', ...extra, '--set', 'host=anyray.example.com', '--set', 'postgres.storage=150Gi', ...values.flatMap(v => ['--set', v])], { encoding: 'utf8' });
+const renders = new Map();
+const render = values => {
+  const key = values.join('\0');
+  if (!renders.has(key)) { const r = helm(values); assert.equal(r.status, 0, r.stderr); renders.set(key, r.stdout); }
+  return renders.get(key);
+};
 const docs = out => out.split(/^---$/m).map(d => `\n${d.trim()}\n`).filter(d => d.includes('\nkind: '));
 const field = (d, re) => d.match(re)?.[1];
+const kindOf = d => field(d, /\nkind: (\S+)/);
+const nameOf = d => field(d, /\nmetadata:\n {2}name: (\S+)/);
+const ofKind = (out, kind) => docs(out).filter(d => kindOf(d) === kind);
 const milli = q => (q.endsWith('m') ? Number(q.slice(0, -1)) : Number(q) * 1000);
 const mebi = q => ({ Ki: 1 / 1024, Mi: 1, Gi: 1024 })[q.slice(-2)] * Number(q.slice(0, -2));
 
@@ -25,12 +32,12 @@ const topologies = {
 
 const workloads = out => {
   const all = docs(out);
-  const hpas = new Map(all.filter(d => field(d, /\nkind: (\S+)/) === 'HorizontalPodAutoscaler').map(d => [
+  const hpas = new Map(all.filter(d => kindOf(d) === 'HorizontalPodAutoscaler').map(d => [
     field(d, /scaleTargetRef:[\s\S]*?\n {4}name: (\S+)/),
     { min: Number(field(d, /\n {2}minReplicas: (\d+)/)), max: Number(field(d, /\n {2}maxReplicas: (\d+)/)) },
   ]));
-  return all.filter(d => ['Deployment', 'StatefulSet'].includes(field(d, /\nkind: (\S+)/))).map(d => {
-    const name = field(d, /\nmetadata:\n {2}name: (\S+)/);
+  return all.filter(d => ['Deployment', 'StatefulSet'].includes(kindOf(d))).map(d => {
+    const name = nameOf(d);
     const requests = d.match(/requests:\n\s+cpu: "?([^"\n]+)"?\n\s+memory: "?([^"\n]+)"?/);
     const hpa = hpas.get(name);
     const replicas = Number(field(d, /\n {2}replicas: (\d+)/) ?? 1);
@@ -76,9 +83,7 @@ for (const [name, values] of Object.entries(topologies)) {
   test(`${name}: the connections the pods can open stay within postgres.maxConnections`, () => {
     const out = render(values);
     const limit = Number(field(out, /max_connections=(\d+)/));
-    const needed = pods(workloads(out), { max: true, roll: true }).reduce((s, p) => s
-      + (['gateway', 'inference'].includes(p.component) ? GATEWAY_CONNECTIONS : 0)
-      + (p.component === 'optimizer' ? OPTIMIZER_CONNECTIONS : 0), 0);
+    const needed = pods(workloads(out), { max: true, roll: true }).reduce((sum, p) => sum + (perPodConnections[p.component] ?? 0), 0);
     assert.ok(needed <= limit, `${needed} connections needed at the autoscaler's maximum plus one rolling pod of each kind, postgres.maxConnections is ${limit}`);
   });
 }
@@ -87,8 +92,9 @@ const prioritized = ['priorityClasses.enabled=true'];
 
 test('with priorityClasses enabled, Postgres is scheduled ahead of every serving pod', () => {
   const out = render(prioritized);
-  const classes = new Map(docs(out).filter(d => field(d, /\nkind: (\S+)/) === 'PriorityClass')
-    .map(d => [field(d, /\nmetadata:\n {2}name: (\S+)/), Number(field(d, /\nvalue: (-?\d+)/))]));
+  const classDocs = ofKind(out, 'PriorityClass');
+  assert.equal(classDocs.length, 2);
+  const classes = new Map(classDocs.map(d => [nameOf(d), Number(field(d, /\nvalue: (-?\d+)/))]));
   const list = workloads(out);
   const priority = w => classes.get(w.priorityClass);
   const postgres = list.find(w => w.component === 'postgres');
@@ -97,22 +103,15 @@ test('with priorityClasses enabled, Postgres is scheduled ahead of every serving
     assert.ok(priority(w) !== undefined, `${w.name} has no PriorityClass`);
     assert.ok(priority(postgres) > priority(w), `${w.name} (${priority(w)}) is not below Postgres (${priority(postgres)})`);
   }
-  for (const d of docs(out).filter(x => field(x, /\nkind: (\S+)/) === 'PriorityClass' && !x.includes('database'))) {
-    assert.match(d, /\npreemptionPolicy: Never\n/);
-  }
+  for (const d of classDocs.filter(x => !nameOf(x).endsWith('-database'))) assert.match(d, /\npreemptionPolicy: Never\n/);
 });
 
 test('by default the chart adds no PriorityClass, no pod priority and nothing else cluster-wide', () => {
   const out = render([]);
-  const clusterWide = docs(out).map(d => field(d, /\nkind: (\S+)/))
+  const clusterWide = docs(out).map(kindOf)
     .filter(k => ['PriorityClass', 'ClusterRole', 'ClusterRoleBinding', 'Namespace', 'StorageClass', 'PersistentVolume', 'CustomResourceDefinition', 'IngressClass'].includes(k));
   assert.deepEqual(clusterWide, []);
   assert.ok(!out.includes('priorityClassName'));
-});
-
-test('enabling priorityClasses adds exactly the two PriorityClass objects', () => {
-  const kinds = docs(render(prioritized)).map(d => field(d, /\nkind: (\S+)/)).filter(k => k === 'PriorityClass');
-  assert.deepEqual(kinds, ['PriorityClass', 'PriorityClass']);
 });
 
 test('values from an older release (no priorityClasses map, as --reuse-values gives) still render, with and without the switch', () => {
@@ -150,9 +149,9 @@ test('an older optimizer image raises the connections needed even with a current
 
 test('the two PriorityClass names stay distinct for the longest namespace', () => {
   const namespace = 'n'.repeat(63);
-  const r = spawnSync('helm', ['template', 'fit-test', 'helm', '--namespace', namespace, '--set', 'host=anyray.example.com', '--set', 'postgres.storage=150Gi', '--set', 'priorityClasses.enabled=true'], { encoding: 'utf8' });
+  const r = helm(prioritized, ['--namespace', namespace]);
   assert.equal(r.status, 0, r.stderr);
-  const names = docs(r.stdout).filter(d => field(d, /\nkind: (\S+)/) === 'PriorityClass').map(d => field(d, /\nmetadata:\n {2}name: (\S+)/));
+  const names = ofKind(r.stdout, 'PriorityClass').map(nameOf);
   assert.equal(new Set(names).size, 2);
   assert.ok(names.every(n => n.includes(namespace)));
 });

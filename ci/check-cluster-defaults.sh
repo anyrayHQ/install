@@ -60,6 +60,7 @@ check "chart README prerequisite" helm/README.md '^- For the default pods: a clu
   "$ANYRAY_NODE_COUNT" "$ANYRAY_NODE_VCPU" "$ANYRAY_NODE_MEMORY_GIB" "$ANYRAY_NODE_MAX_COUNT"
 check "chart README scaling" helm/README.md '^The default pods are sized for' \
   "$ANYRAY_NODE_COUNT" "$ANYRAY_NODE_VCPU" "$ANYRAY_NODE_MEMORY_GIB" "$ANYRAY_NODE_MAX_COUNT"
+check "chart README free CPU per node" helm/README.md '^Each node needs [0-9]+m CPU free' "${ANYRAY_NODE_USABLE_CPU_M}m"
 check "chart notes" helm/templates/NOTES.txt '^Capacity: ' "$ANYRAY_NODE_COUNT" "$ANYRAY_NODE_MAX_COUNT" "$ANYRAY_NODE_VCPU"
 
 if [ "$fail" -ne 0 ]; then

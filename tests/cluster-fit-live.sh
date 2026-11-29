@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Live scheduling check on fake nodes (KWOK: real scheduler, no containers) of the shape in
 # ci/cluster-defaults.env. On a home install it requires:
-#   - every pod scheduled at the floor, and a rolling restart of all three Deployments completing;
-#   - the same with the gateway at the autoscaler's maximum (the replica count is set directly);
+#   - every pod scheduled at the floor, and a rolling restart of each Deployment in turn completing;
+#   - at the autoscaler's maximum (replica count set directly): every pod scheduled and all three rolling together;
 #   - Postgres coming back after a waiting gateway pod took the room it left.
 # Usage:  tests/cluster-fit-live.sh [chart-dir]     (default: ./helm)
 #   CLUSTER_DEFAULTS_FILE overrides ci/cluster-defaults.env; KWOKCTL names the binary.
@@ -71,14 +71,15 @@ expect_settled() {
   if wait_for 120 all_running; then ok "$1: every pod is scheduled"; else bad "$1: still not running: $(not_running | tr '\n' ' ')"; show_pending; fi
 }
 
-# expect_rollout <what>: restart the three Deployments together and wait for each.
+# expect_rollout <what> <deployment>...: restart the Deployments together and wait for each.
 expect_rollout() {
-  k -n "$NS" rollout restart deploy/anyray-gateway deploy/anyray-optimizer deploy/anyray-proxy >/dev/null
-  local d failed=0
-  for d in gateway optimizer proxy; do
+  local what="$1" d failed=0
+  shift
+  k -n "$NS" rollout restart "${@/#/deploy/anyray-}" >/dev/null
+  for d in "$@"; do
     k -n "$NS" rollout status "deploy/anyray-$d" --timeout=300s >/dev/null 2>&1 || { failed=1; echo "  deploy/anyray-$d did not finish rolling"; }
   done
-  if [ "$failed" = 0 ] && all_running; then ok "$1: the rolling restart completed"; else bad "$1: the rolling restart did not complete"; show_pending; fi
+  if [ "$failed" = 0 ] && all_running; then ok "$what: the rolling restart of $* completed"; else bad "$what: the rolling restart of $* did not complete"; show_pending; fi
 }
 
 add_node() {
@@ -137,8 +138,8 @@ install_chart
 wait_for 120 replicas_are anyray-gateway 2 || bad "the gateway never reached its autoscaler's minimum of 2"
 expect_settled "floor"
 
-log "rolling restart at the floor"
-expect_rollout "floor"
+log "rolling restart at the floor, one Deployment at a time"
+for d in gateway optimizer proxy; do expect_rollout "floor" "$d"; done
 
 log "autoscaler's maximum, $ANYRAY_NODE_MAX_COUNT nodes"
 for i in $(seq "$ANYRAY_NODE_COUNT" $((ANYRAY_NODE_MAX_COUNT - 1))); do add_node "$i"; done
@@ -148,7 +149,7 @@ wait_for 120 replicas_are anyray-gateway "$GATEWAY_MAX" || bad "the gateway neve
 expect_settled "maximum ($GATEWAY_MAX gateway pods)"
 
 log "rolling restart at the maximum"
-expect_rollout "maximum"
+expect_rollout "maximum" gateway optimizer proxy
 
 log "Postgres back after a waiting gateway pod took its room"
 h uninstall anyray --namespace "$NS" >/dev/null || { echo "helm uninstall failed"; exit 1; }

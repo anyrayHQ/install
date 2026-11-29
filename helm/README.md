@@ -729,14 +729,18 @@ to 90 seconds inside the 120-second grace period; rows are lost only if that
 drain runs out. A new pod starts with a cold prefix memo.
 
 The default pods are sized for 2 nodes of 4 vCPU and 16 GB that can grow to 6
-(`ci/cluster-defaults.env`; the sizes are assumed after the cloud's own reserve,
-so check `kubectl describe node`). Two gateways, two optimizers and the rest
-request about 4.3 vCPU: 2 nodes hold them and the pods a rollout adds. The gateway
-autoscaler needs a node autoscaler or spare nodes: its maximum of 10 pods, with
-the other pods and a rollout's extra pods, fits 5 of the 6. The Azure script
-creates a new pool with its autoscaler on; GKE Autopilot adds nodes itself. A
-cluster built from smaller nodes needs more of them, since a 1 vCPU pod fills most
-of a 2-vCPU node.
+(`ci/cluster-defaults.env`). Two gateways, two optimizers and the rest request
+about 4.3 vCPU, so 2 nodes hold them, and a rollout of one Deployment at a time
+fits too.
+Each node needs 3200m CPU free after the cloud's own pods and your add-ons (an
+ingress controller on these nodes counts); measured free on a 4 vCPU EKS node:
+3180-3280m, so check `kubectl describe node`. An auto-update roll restarts the
+gateway, optimizer and proxy together and adds 2.1 vCPU: that needs the node
+autoscaler or a third node. The gateway autoscaler needs one too: its maximum of
+10 pods, with the other pods and a rollout's extra pods, fits 5 of the 6. The
+Azure script creates a new pool with its autoscaler on; GKE Autopilot adds nodes
+itself. A cluster built from smaller nodes needs more of them, since a 1 vCPU pod
+fills most of a 2-vCPU node.
 
 On the upgrade that first turns the autoscaler on, Helm drops `replicas` from
 the live Deployment and Kubernetes briefly runs one pod until the autoscaler

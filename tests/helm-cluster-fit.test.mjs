@@ -70,14 +70,12 @@ const requested = podList => `${podList.reduce((s, p) => s + p.cpu, 0)}m CPU, ${
 for (const [name, values] of Object.entries(topologies)) {
   test(`${name}: the default pods fit the cluster in ci/cluster-defaults.env at the floor, while rolling and at the autoscaler's maximum`, () => {
     const list = workloads(render(values));
-    for (const [what, opts, nodes] of [
-      ['floor', { max: false, roll: false }, startNodes],
-      ['floor plus one rolling pod of each workload', { max: false, roll: true }, startNodes],
-      ["autoscaler's maximum plus one rolling pod of each workload", { max: true, roll: true }, maxNodes],
-    ]) {
-      const podList = pods(list, opts);
-      assert.ok(packs(podList, nodes), `${what} does not fit ${nodes} nodes of ${node.cpu}m CPU and ${node.mem}Mi: ${requested(podList)}`);
+    const fits = (what, podList, nodes) => assert.ok(packs(podList, nodes), `${what} does not fit ${nodes} nodes of ${node.cpu}m CPU and ${node.mem}Mi: ${requested(podList)}`);
+    fits('floor', pods(list, { max: false, roll: false }), startNodes);
+    for (const w of list.filter(x => x.surge > 0)) {
+      fits(`floor plus one rolling ${w.name} pod`, [...pods(list, { max: false, roll: false }), w], startNodes);
     }
+    fits("autoscaler's maximum plus one rolling pod of each workload", pods(list, { max: true, roll: true }), maxNodes);
   });
 
   test(`${name}: the connections the pods can open stay within postgres.maxConnections`, () => {

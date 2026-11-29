@@ -17,9 +17,9 @@
 #   RESOURCE_GROUP    Resource group, created if missing (default: anyray)
 #   CLUSTER           AKS cluster name (default: anyray)
 #   NAMESPACE         Kubernetes namespace (default: anyray)
-#   NODE_VM_SIZE      Node pool VM size (default: Standard_D2s_v5)
+#   NODE_VM_SIZE      Node pool VM size (default: Standard_D4s_v5)
 #   NODE_COUNT        Initial node pool size (default: 3)
-#   NODE_MAX_COUNT    Cluster-autoscaler ceiling (default: 6)
+#   NODE_MAX_COUNT    Cluster-autoscaler ceiling (default: 5)
 #   ALLOWED_CIDR      CIDR allowed to reach the console/gateway LBs. REQUIRED.
 #                     Scope to your office/VPN range — never 0.0.0.0/0.
 #   DEPLOYMENT_TOKEN  Anyray Cloud deployment token (adt_...). REQUIRED for metering.
@@ -41,19 +41,22 @@ trap 'rm -f "$OVERLAY"' EXIT
 [ -f "$REPO_ROOT/ci/storage-defaults.env" ] && . "$REPO_ROOT/ci/storage-defaults.env"
 DB_STORAGE_GB="${ANYRAY_DB_STORAGE_GB:-150}"
 
+# Cluster size: one shared file too (ci/check-cluster-defaults.sh gates the copies).
+# shellcheck source=../ci/cluster-defaults.env
+[ -f "$REPO_ROOT/ci/cluster-defaults.env" ] && . "$REPO_ROOT/ci/cluster-defaults.env"
+
 # ---- Defaults / inputs ------------------------------------------------------
 SUBSCRIPTION_ID="${SUBSCRIPTION_ID:-}"
 LOCATION="${LOCATION:-eastus}"
 RESOURCE_GROUP="${RESOURCE_GROUP:-anyray}"
 CLUSTER="${CLUSTER:-anyray}"
 NAMESPACE="${NAMESPACE:-anyray}"
-NODE_VM_SIZE="${NODE_VM_SIZE:-Standard_D2s_v5}"
-# Three, autoscaled up to NODE_MAX_COUNT: from chart 0.8.0 every workload runs
-# two pods, which request ~3 vCPU before a rollout surges one more optimizer
-# (1 vCPU). Two D2s_v5 nodes leave that surge Pending, so `helm upgrade --wait`
-# times out.
-NODE_COUNT="${NODE_COUNT:-3}"
-NODE_MAX_COUNT="${NODE_MAX_COUNT:-6}"
+NODE_VM_SIZE="${NODE_VM_SIZE:-${ANYRAY_AKS_NODE_VM_SIZE:-Standard_D4s_v5}}"
+# The chart's default pods fit this many nodes at the start, and the cluster
+# autoscaler grows the pool to the ceiling for the gateway autoscaler's maximum
+# and for the pod a rollout adds.
+NODE_COUNT="${NODE_COUNT:-${ANYRAY_NODE_COUNT:-3}}"
+NODE_MAX_COUNT="${NODE_MAX_COUNT:-${ANYRAY_NODE_MAX_COUNT:-5}}"
 IMAGE_TAG="${IMAGE_TAG:-policy-stable}"
 DEFAULT_MODEL="${DEFAULT_MODEL:-anthropic/claude-sonnet-5-5}"
 ALLOWED_CIDR="${ALLOWED_CIDR:-}"
@@ -107,10 +110,9 @@ az group create --name "$RESOURCE_GROUP" --location "$LOCATION" >/dev/null
 
 if az aks show --resource-group "$RESOURCE_GROUP" --name "$CLUSTER" >/dev/null 2>&1; then
   echo "→ AKS cluster $CLUSTER already exists — reusing it."
-  # Chart 0.8.0 runs two of every service; a rollout then needs ~4 vCPU of
-  # requests, which an existing 2 x D2s_v5 pool cannot schedule. Turn on the
-  # cluster autoscaler for a pool that has none, or raise an existing pool's
-  # ceiling when needed. Never shrink either bound.
+  # The default pods plus a rollout's extra pods need more than a small existing
+  # pool holds. Turn on the cluster autoscaler for a pool that has none, or raise
+  # an existing pool's ceiling when needed. Never shrink either bound.
   POOL="$(az aks nodepool list --resource-group "$RESOURCE_GROUP" --cluster-name "$CLUSTER" \
     --query "[?mode=='System'] | [0].name" -o tsv)"
   if [ -n "$POOL" ]; then

@@ -601,6 +601,8 @@ jobs:
       # not just the generator's source.
       - name: datastore sizing is in sync across every install artifact
         run: ci/check-storage-defaults.sh
+      - name: cluster size is in sync across every script and guide that quotes it
+        run: ci/check-cluster-defaults.sh
 
   shell:
     runs-on: ubuntu-latest

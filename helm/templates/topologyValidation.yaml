@@ -47,3 +47,9 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if and (not .Values.postgres.enabled) .Values.postgres.external.maxConnections }}
+{{- $needed := int (include "anyray.connectionsNeeded" .) }}
+{{- if gt $needed (int .Values.postgres.external.maxConnections) }}
+{{- fail (printf "postgres.external.maxConnections is %d but the pods at the autoscalers' maximum plus one rolling pod of each kind can open %d connections: raise the database's limit to at least %d, or lower the maximum replicas" (int .Values.postgres.external.maxConnections) $needed $needed) }}
+{{- end }}
+{{- end }}

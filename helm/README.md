@@ -12,6 +12,8 @@ in-process — there is no separate observability backend to run.
 - Kubernetes 1.24+
 - Helm 3.10+
 - A default StorageClass (or set `*.storageClass` in values)
+- Rights to create two cluster-wide `PriorityClass` objects, or `priorityClasses.enabled: false` (see [Scheduling order](#scheduling-order))
+- A cluster of 3 nodes of 4 vCPU and 16 GB that can grow to 5 (see [Scaling](#scaling))
 - A target namespace that already exists, if you install outside your current namespace
 - `setup.sh --k8s --connect <adt_token>` run locally to generate the Secret manifest
 
@@ -727,10 +729,12 @@ pod stops accepting, lets open streams finish and settles its usage writes for u
 to 90 seconds inside the 120-second grace period; rows are lost only if that
 drain runs out. A new pod starts with a cold prefix memo.
 
-Two gateways, two optimizers and the rest need about 4.3 vCPU of requests, plus
-1 vCPU while a pod rolls. A 1 vCPU pod fills most of a 2-vCPU node, so give the
-cluster at least five such nodes (four hold the floor, the fifth takes the pod a
-rollout adds) or a cluster autoscaler (the Azure script enables one).
+The default pods are sized for 3 nodes of 4 vCPU and 16 GB that can grow to 5
+(`ci/cluster-defaults.env`). Two gateways, two optimizers and the rest request
+about 4.3 vCPU, so 3 nodes hold them and the pods a rollout adds. The gateway
+autoscaler needs a node autoscaler or spare nodes: its maximum of 10 pods, with
+the other pods and a rollout's extra pods, fills 5 nodes. The Azure script
+creates the pool with its autoscaler on; GKE Autopilot adds nodes itself.
 
 On the upgrade that first turns the autoscaler on, Helm drops `replicas` from
 the live Deployment and Kubernetes briefly runs one pod until the autoscaler
@@ -761,6 +765,26 @@ For external Postgres, size its limit the same way.
 Under `topology: region` every gateway pod also polls home once a second for
 each of its 3 copies (keys, config, budgets): 3 requests a second per region
 pod to home's gateway, so a region at 10 pods asks home for 30 a second.
+
+### Scheduling order
+
+When room is short Postgres is placed first, then the gateway, optimizer and
+proxy. The chart creates two cluster-wide `PriorityClass` objects, named after
+the release namespace, for this: `database` (1000) for Postgres and `serving`
+(500, `preemptionPolicy: Never`) for the rest. A waiting serving pod never evicts
+another pod; a waiting Postgres pod may evict a lower one. Creating them needs
+rights beyond one namespace. An install that may only create namespaced objects
+sets:
+
+```yaml
+priorityClasses:
+  enabled: false
+```
+
+A `priorityClassName` set globally or on a component wins over these. The first
+upgrade onto this chart adds a priority to every pod, so the gateway, optimizer
+and proxy roll once and the bundled Postgres restarts once (`/v1` fails closed
+while it is down); run it in a quiet window.
 
 ## Topology
 
@@ -841,7 +865,15 @@ postgres:
     databaseUrlSecretKeyRef:
       name: anyray-external-postgres
       key: DATABASE_URL
+    maxConnections: 300   # the database's own limit
 ```
+
+Size the database's connection limit for the pods at the autoscalers' maximum
+plus the one pod each Deployment adds while it rolls: 24 connections per gateway
+pod and 8 per optimizer pod (47 and 20 on images before `v1.10.431`). The
+defaults need 288: (10 + 1) gateway pods and (2 + 1) optimizer pods. With
+`maxConnections` set, the chart refuses a render that needs more and names the
+number. Left unset, it checks nothing.
 
 If the managed database sits behind a firewall or security-group allowlist,
 permit **both the gateway and the optimizer pods** (in practice: the cluster's

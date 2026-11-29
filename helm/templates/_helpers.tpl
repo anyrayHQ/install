@@ -217,7 +217,7 @@ back to the global (Go templates treat 0 as empty).
 {{- $affinity := $overrides.affinity | default $context.Values.affinity -}}
 {{- $tolerations := $overrides.tolerations | default $context.Values.tolerations -}}
 {{- $topologySpreadConstraints := $overrides.topologySpreadConstraints | default $context.Values.topologySpreadConstraints -}}
-{{- $priorityClassName := $overrides.priorityClassName | default $context.Values.priorityClassName -}}
+{{- $priorityClassName := $overrides.priorityClassName | default $context.Values.priorityClassName | default (include "anyray.defaultPriorityClass" (dict "component" $component "context" $context)) -}}
 {{- $terminationGrace := $context.Values.terminationGracePeriodSeconds -}}
 {{- if hasKey $overrides "terminationGracePeriodSeconds" -}}
 {{- $terminationGrace = $overrides.terminationGracePeriodSeconds -}}

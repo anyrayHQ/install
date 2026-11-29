@@ -1,0 +1,46 @@
+name: Helm cluster fit
+
+# Schedules the chart's default pods on fake nodes of the shape in
+# ci/cluster-defaults.env (KWOK: a real scheduler and controller manager, no
+# container runtime): tests/cluster-fit-live.sh. The arithmetic half is
+# tests/helm-cluster-fit.test.mjs in helm-chart.yml.
+on:
+  pull_request:
+    paths:
+      - 'helm/**'
+      - 'ci/cluster-defaults.env'
+      - 'tests/cluster-fit-live.sh'
+      - '.github/workflows/helm-cluster-fit.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cluster-fit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.16.3
+          token: ${{ github.token }}
+
+      - name: Fetch kwokctl v0.8.0
+        uses: ./.github/actions/fetch-pinned
+        with:
+          url: https://github.com/kubernetes-sigs/kwok/releases/download/v0.8.0/kwokctl-linux-amd64
+          sha256: d5743166c657283d6e827c7c4c20cacfd9009fd94830f06718ca7b2c7099461f
+          dest: kwokctl
+
+      - name: Install kwokctl
+        run: |
+          set -euo pipefail
+          sudo install -m 0755 kwokctl /usr/local/bin/kwokctl
+          rm kwokctl
+          kwokctl --version
+
+      - name: Schedule the default pods on fake nodes
+        run: tests/cluster-fit-live.sh helm

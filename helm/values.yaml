@@ -209,6 +209,15 @@ tolerations: []
 topologySpreadConstraints: []
 priorityClassName: ""
 
+# Opt-in scheduling order for when room is short: Postgres, then the gateway, optimizer and proxy.
+# Two cluster-wide PriorityClass objects; turning this on changes every pod, so they roll once.
+priorityClasses:
+  enabled: false
+  database:
+    value: 1000
+  serving:
+    value: 500
+
 # Global rollout / termination defaults, applied to every pod. Any component block
 # below can override one by setting the same key; unlike the scheduling fields
 # above, an explicit 0 is honoured rather than read as "unset".
@@ -396,7 +405,8 @@ gateway:
   # still fits the nodes in the sizing guide. The CPU request is near real use (a
   # pod used 0.8 to 0.9 CPU at 8 to 10 large requests a second) because the
   # autoscaler measures against it; at 250m any real load asked for the maximum.
-  # Like the optimizer, one pod then fills most of a 2-vCPU node.
+  # Three such pods fill a 4-vCPU node; the cluster the defaults fit is in
+  # ci/cluster-defaults.env.
   resources:
     requests:
       cpu: "1000m"
@@ -579,9 +589,9 @@ optimizer:
     enabled: false
     size: 1Gi
     storageClass: ""
-  # Requests stay at 1 vCPU / 2 GB so the pod still schedules on the 2-vCPU
-  # nodes the install scripts create (AKS D2s_v5, 2/4 GB managed nodes); raising
-  # them would leave an upgraded optimizer Pending. Limits allow 2 vCPU / 4 GB of
+  # Requests stay at 1 vCPU / 2 GB so the pod still schedules on the nodes in
+  # ci/cluster-defaults.env (4 vCPU / 16 GB); raising them would leave an
+  # upgraded optimizer Pending. Limits allow 2 vCPU / 4 GB of
   # burst: the optimizer runs onnxruntime synchronously on the Node event loop
   # and holds every in-flight request body, and one ~600k-token agent session
   # sending a turn every few seconds drove a 2 GB cap to 93% in four minutes,
@@ -740,6 +750,8 @@ postgres:
     databaseUrlSecretKeyRef: {}
     # name: anyray-external-postgres
     # key: DATABASE_URL
+    # The database's connection limit; a render whose pods can open more is refused (288 at the defaults).
+    maxConnections: null
 
 # Gateway→optimizer request signing.
 #

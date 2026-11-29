@@ -29,6 +29,9 @@ on:
       - 'tests/artifacthub-images.test.mjs'
       - 'scripts/stamp-artifacthub-images.sh'
       - 'tests/helm-topology.test.mjs'
+      - 'tests/helm-cluster-fit.test.mjs'
+      - 'azure/deploy.sh'
+      - 'ci/cluster-defaults.env'
       - 'tests/fixtures/single-render.yaml'
       - 'tests/helm-upgrade-after-pin-live.sh'
       - '.github/workflows/helm-chart.yml'
@@ -39,6 +42,9 @@ on:
       - 'tests/artifacthub-images.test.mjs'
       - 'scripts/stamp-artifacthub-images.sh'
       - 'tests/helm-topology.test.mjs'
+      - 'tests/helm-cluster-fit.test.mjs'
+      - 'azure/deploy.sh'
+      - 'ci/cluster-defaults.env'
       - 'tests/fixtures/single-render.yaml'
       - 'tests/helm-upgrade-after-pin-live.sh'
       - '.github/workflows/helm-chart.yml'
@@ -60,6 +66,9 @@ jobs:
 
       - name: Split topology render checks
         run: node --test tests/helm-topology.test.mjs
+
+      - name: Default pods fit the cluster in ci/cluster-defaults.env
+        run: node --test tests/helm-cluster-fit.test.mjs
 
       - name: Lint
         run: helm lint helm --set host=anyray.example.com --set postgres.storage=150Gi

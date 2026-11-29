@@ -783,8 +783,7 @@ pod; a waiting Postgres pod may evict a lower-priority one, in another namespace
 too. Creating the classes needs rights beyond one namespace, and every pod
 template changes, so the gateway, optimizer and proxy roll once and the bundled
 Postgres restarts once (`/v1` fails closed while it is down): turn it on in a quiet
-window. A `priorityClassName` set globally or on a component wins over these. The
-Azure script turns it on for a new release only.
+window. A `priorityClassName` set globally or on a component wins over these.
 
 ## Topology
 

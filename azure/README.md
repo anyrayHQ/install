@@ -60,7 +60,7 @@ export DEPLOYMENT_TOKEN="adt_..."        # from app.anyray.ai → Deployments
 | `IMAGE_TAG` | no | template default | One-click accepts only the chart's coordinated release pin or `policy-stable`. |
 | `DEFAULT_MODEL` | no | `anthropic/claude-sonnet-5-5` | Target for the `anyray-default` model alias. |
 
-These size a **new** cluster. A cluster that already exists keeps its VM size, and the script only turns on or raises its node autoscaler, as before. Postgres-first scheduling (`priorityClasses`) is turned on for a new release only; a re-run keeps whatever the release has.
+These size a **new** cluster. A cluster that already exists keeps its VM size, and the script only turns on or raises its node autoscaler, as before.
 
 ## What you get
 

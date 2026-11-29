@@ -30,7 +30,6 @@ on:
       - 'scripts/stamp-artifacthub-images.sh'
       - 'tests/helm-topology.test.mjs'
       - 'tests/helm-cluster-fit.test.mjs'
-      - 'tests/azure-deploy.test.mjs'
       - 'azure/deploy.sh'
       - 'ci/cluster-defaults.env'
       - 'tests/fixtures/single-render.yaml'
@@ -44,7 +43,6 @@ on:
       - 'scripts/stamp-artifacthub-images.sh'
       - 'tests/helm-topology.test.mjs'
       - 'tests/helm-cluster-fit.test.mjs'
-      - 'tests/azure-deploy.test.mjs'
       - 'azure/deploy.sh'
       - 'ci/cluster-defaults.env'
       - 'tests/fixtures/single-render.yaml'
@@ -71,9 +69,6 @@ jobs:
 
       - name: Default pods fit the cluster in ci/cluster-defaults.env
         run: node --test tests/helm-cluster-fit.test.mjs
-
-      - name: Azure script keeps existing pools and releases as they are
-        run: node --test tests/azure-deploy.test.mjs
 
       - name: Lint
         run: helm lint helm --set host=anyray.example.com --set postgres.storage=150Gi

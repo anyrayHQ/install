@@ -1,6 +1,6 @@
 {{/* The chart's PriorityClass name for a component, or "" when classes are off or the component has none. */}}
 {{- define "anyray.defaultPriorityClass" -}}
-{{- if .context.Values.priorityClasses.enabled -}}
+{{- if (.context.Values.priorityClasses | default dict).enabled -}}
 {{- if eq .component "postgres" -}}
 {{- include "anyray.priorityClassFullname" (dict "tier" "database" "context" .context) -}}
 {{- else if has .component (list "gateway" "inference" "optimizer" "proxy") -}}

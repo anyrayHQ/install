@@ -1,11 +1,12 @@
-{{- if .Values.priorityClasses.enabled }}
+{{- $classes := .Values.priorityClasses | default dict }}
+{{- if $classes.enabled }}
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:
   name: {{ include "anyray.priorityClassFullname" (dict "tier" "database" "context" .) }}
   labels:
     {{- include "anyray.labels" . | nindent 4 }}
-value: {{ .Values.priorityClasses.database.value }}
+value: {{ (($classes.database | default dict).value) | default 1000 }}
 globalDefault: false
 description: Anyray bundled Postgres, scheduled before the serving pods.
 ---
@@ -15,7 +16,7 @@ metadata:
   name: {{ include "anyray.priorityClassFullname" (dict "tier" "serving" "context" .) }}
   labels:
     {{- include "anyray.labels" . | nindent 4 }}
-value: {{ .Values.priorityClasses.serving.value }}
+value: {{ (($classes.serving | default dict).value) | default 500 }}
 globalDefault: false
 preemptionPolicy: Never
 description: Anyray gateway, optimizer and proxy; they wait for room and never evict another pod.

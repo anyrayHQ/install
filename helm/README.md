@@ -12,8 +12,7 @@ in-process — there is no separate observability backend to run.
 - Kubernetes 1.24+
 - Helm 3.10+
 - A default StorageClass (or set `*.storageClass` in values)
-- Rights to create two cluster-wide `PriorityClass` objects, or `priorityClasses.enabled: false` (see [Scheduling order](#scheduling-order))
-- A cluster of 3 nodes of 4 vCPU and 16 GB that can grow to 5 (see [Scaling](#scaling))
+- For the default pods: a cluster of 2 nodes of 4 vCPU and 16 GB that can grow to 6 (see [Scaling](#scaling))
 - A target namespace that already exists, if you install outside your current namespace
 - `setup.sh --k8s --connect <adt_token>` run locally to generate the Secret manifest
 
@@ -729,12 +728,15 @@ pod stops accepting, lets open streams finish and settles its usage writes for u
 to 90 seconds inside the 120-second grace period; rows are lost only if that
 drain runs out. A new pod starts with a cold prefix memo.
 
-The default pods are sized for 3 nodes of 4 vCPU and 16 GB that can grow to 5
-(`ci/cluster-defaults.env`). Two gateways, two optimizers and the rest request
-about 4.3 vCPU, so 3 nodes hold them and the pods a rollout adds. The gateway
+The default pods are sized for 2 nodes of 4 vCPU and 16 GB that can grow to 6
+(`ci/cluster-defaults.env`; the sizes are assumed after the cloud's own reserve,
+so check `kubectl describe node`). Two gateways, two optimizers and the rest
+request about 4.3 vCPU: 2 nodes hold them and the pods a rollout adds. The gateway
 autoscaler needs a node autoscaler or spare nodes: its maximum of 10 pods, with
-the other pods and a rollout's extra pods, fills 5 nodes. The Azure script
-creates the pool with its autoscaler on; GKE Autopilot adds nodes itself.
+the other pods and a rollout's extra pods, fits 5 of the 6. The Azure script
+creates a new pool with its autoscaler on; GKE Autopilot adds nodes itself. A
+cluster built from smaller nodes needs more of them, since a 1 vCPU pod fills most
+of a 2-vCPU node.
 
 On the upgrade that first turns the autoscaler on, Helm drops `replicas` from
 the live Deployment and Kubernetes briefly runs one pod until the autoscaler
@@ -768,23 +770,17 @@ pod to home's gateway, so a region at 10 pods asks home for 30 a second.
 
 ### Scheduling order
 
-When room is short Postgres is placed first, then the gateway, optimizer and
-proxy. The chart creates two cluster-wide `PriorityClass` objects, named after
-the release namespace, for this: `database` (1000) for Postgres and `serving`
-(500, `preemptionPolicy: Never`) for the rest. A waiting serving pod never evicts
-another pod; a waiting Postgres pod may evict a lower one. Creating them needs
-rights beyond one namespace. An install that may only create namespaced objects
-sets:
-
-```yaml
-priorityClasses:
-  enabled: false
-```
-
-A `priorityClassName` set globally or on a component wins over these. The first
-upgrade onto this chart adds a priority to every pod, so the gateway, optimizer
-and proxy roll once and the bundled Postgres restarts once (`/v1` fails closed
-while it is down); run it in a quiet window.
+Off by default, so an upgrade changes nothing. Set `priorityClasses.enabled: true`
+and, when room is short, Postgres is placed first, then the gateway, optimizer and
+proxy. The chart creates two cluster-wide `PriorityClass` objects named after the
+release namespace: `database` (1000) for Postgres and `serving` (500,
+`preemptionPolicy: Never`) for the rest. A waiting serving pod never evicts another
+pod; a waiting Postgres pod may evict a lower-priority one, in another namespace
+too. Creating the classes needs rights beyond one namespace, and every pod
+template changes, so the gateway, optimizer and proxy roll once and the bundled
+Postgres restarts once (`/v1` fails closed while it is down): turn it on in a quiet
+window. A `priorityClassName` set globally or on a component wins over these. The
+Azure script turns it on for a new release only.
 
 ## Topology
 

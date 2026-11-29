@@ -209,10 +209,10 @@ tolerations: []
 topologySpreadConstraints: []
 priorityClassName: ""
 
-# Scheduling order when room is short: Postgres, then the gateway, optimizer and proxy.
-# Two cluster-wide PriorityClass objects: set enabled: false when this install may not create them.
+# Opt-in scheduling order for when room is short: Postgres, then the gateway, optimizer and proxy.
+# Two cluster-wide PriorityClass objects; turning this on changes every pod, so they roll once.
 priorityClasses:
-  enabled: true
+  enabled: false
   database:
     value: 1000
   serving:

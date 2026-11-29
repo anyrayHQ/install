@@ -18,8 +18,8 @@
 #   CLUSTER           AKS cluster name (default: anyray)
 #   NAMESPACE         Kubernetes namespace (default: anyray)
 #   NODE_VM_SIZE      Node pool VM size (default: Standard_D4s_v5)
-#   NODE_COUNT        Initial node pool size (default: 3)
-#   NODE_MAX_COUNT    Cluster-autoscaler ceiling (default: 5)
+#   NODE_COUNT        Initial node pool size (default: 2)
+#   NODE_MAX_COUNT    Cluster-autoscaler ceiling (default: 6)
 #   ALLOWED_CIDR      CIDR allowed to reach the console/gateway LBs. REQUIRED.
 #                     Scope to your office/VPN range — never 0.0.0.0/0.
 #   DEPLOYMENT_TOKEN  Anyray Cloud deployment token (adt_...). REQUIRED for metering.
@@ -52,11 +52,12 @@ RESOURCE_GROUP="${RESOURCE_GROUP:-anyray}"
 CLUSTER="${CLUSTER:-anyray}"
 NAMESPACE="${NAMESPACE:-anyray}"
 NODE_VM_SIZE="${NODE_VM_SIZE:-${ANYRAY_AKS_NODE_VM_SIZE:-Standard_D4s_v5}}"
-# The chart's default pods fit this many nodes at the start, and the cluster
-# autoscaler grows the pool to the ceiling for the gateway autoscaler's maximum
-# and for the pod a rollout adds.
-NODE_COUNT="${NODE_COUNT:-${ANYRAY_NODE_COUNT:-3}}"
-NODE_MAX_COUNT="${NODE_MAX_COUNT:-${ANYRAY_NODE_MAX_COUNT:-5}}"
+# An existing pool keeps the bounds earlier versions of this script used.
+EXISTING_POOL_MIN="${NODE_COUNT:-3}"
+EXISTING_POOL_MAX="${NODE_MAX_COUNT:-6}"
+# A new cluster starts with the smallest pool that holds the default pods and a rollout.
+NODE_COUNT="${NODE_COUNT:-${ANYRAY_NODE_COUNT:-2}}"
+NODE_MAX_COUNT="${NODE_MAX_COUNT:-${ANYRAY_NODE_MAX_COUNT:-6}}"
 IMAGE_TAG="${IMAGE_TAG:-policy-stable}"
 DEFAULT_MODEL="${DEFAULT_MODEL:-anthropic/claude-sonnet-5-5}"
 ALLOWED_CIDR="${ALLOWED_CIDR:-}"
@@ -110,9 +111,8 @@ az group create --name "$RESOURCE_GROUP" --location "$LOCATION" >/dev/null
 
 if az aks show --resource-group "$RESOURCE_GROUP" --name "$CLUSTER" >/dev/null 2>&1; then
   echo "→ AKS cluster $CLUSTER already exists — reusing it."
-  # The default pods plus a rollout's extra pods need more than a small existing
-  # pool holds. Turn on the cluster autoscaler for a pool that has none, or raise
-  # an existing pool's ceiling when needed. Never shrink either bound.
+  # Turn on the cluster autoscaler for a pool that has none, or raise an existing
+  # pool's ceiling when needed. Never shrink either bound.
   POOL="$(az aks nodepool list --resource-group "$RESOURCE_GROUP" --cluster-name "$CLUSTER" \
     --query "[?mode=='System'] | [0].name" -o tsv)"
   if [ -n "$POOL" ]; then
@@ -120,8 +120,8 @@ if az aks show --resource-group "$RESOURCE_GROUP" --name "$CLUSTER" >/dev/null 2
       --cluster-name "$CLUSTER" --name "$POOL" --query enableAutoScaling -o tsv)" != "true" ]; then
       CUR="$(az aks nodepool show --resource-group "$RESOURCE_GROUP" --cluster-name "$CLUSTER" \
         --name "$POOL" --query count -o tsv)"
-      MIN=$(( CUR > NODE_COUNT ? CUR : NODE_COUNT ))
-      MAX=$(( MIN > NODE_MAX_COUNT ? MIN : NODE_MAX_COUNT ))
+      MIN=$(( CUR > EXISTING_POOL_MIN ? CUR : EXISTING_POOL_MIN ))
+      MAX=$(( MIN > EXISTING_POOL_MAX ? MIN : EXISTING_POOL_MAX ))
       echo "→ Enabling the cluster autoscaler on node pool $POOL ($MIN-$MAX nodes)…"
       az aks nodepool update --resource-group "$RESOURCE_GROUP" --cluster-name "$CLUSTER" \
         --name "$POOL" --enable-cluster-autoscaler --min-count "$MIN" --max-count "$MAX" >/dev/null
@@ -130,10 +130,10 @@ if az aks show --resource-group "$RESOURCE_GROUP" --name "$CLUSTER" >/dev/null 2
         --name "$POOL" --query minCount -o tsv)"
       MAX="$(az aks nodepool show --resource-group "$RESOURCE_GROUP" --cluster-name "$CLUSTER" \
         --name "$POOL" --query maxCount -o tsv)"
-      if [ "$MAX" -lt "$NODE_MAX_COUNT" ]; then
-        echo "→ Raising the cluster autoscaler ceiling on node pool $POOL ($MIN-$NODE_MAX_COUNT nodes)…"
+      if [ "$MAX" -lt "$EXISTING_POOL_MAX" ]; then
+        echo "→ Raising the cluster autoscaler ceiling on node pool $POOL ($MIN-$EXISTING_POOL_MAX nodes)…"
         az aks nodepool update --resource-group "$RESOURCE_GROUP" --cluster-name "$CLUSTER" \
-          --name "$POOL" --update-cluster-autoscaler --min-count "$MIN" --max-count "$NODE_MAX_COUNT" >/dev/null
+          --name "$POOL" --update-cluster-autoscaler --min-count "$MIN" --max-count "$EXISTING_POOL_MAX" >/dev/null
       fi
     fi
   fi
@@ -167,9 +167,21 @@ echo "→ Generating secrets and Helm values…"
 # StorageClass (Azure Disk CSI), so no storageClass override is needed. nginx in
 # the proxy reaches the gateway/optimizer by in-cluster FQDN (clusterDomain
 # default cluster.local is correct on AKS).
+# Postgres-first scheduling is turned on for a new release only. A release that exists keeps
+# what it has, so a re-run restarts nothing.
+release_priority_classes() {
+  helm status anyray --namespace "$NAMESPACE" >/dev/null 2>&1 || { echo true; return; }
+  helm get values anyray --namespace "$NAMESPACE" -o yaml 2>/dev/null \
+    | awk '/^priorityClasses:/ { f = 1; next } /^[^ ]/ { f = 0 } f && $1 == "enabled:" { print $2; exit }'
+}
+PRIORITY_CLASSES="$(release_priority_classes)"
+[ "$PRIORITY_CLASSES" = true ] || PRIORITY_CLASSES=false
+
 cat > "$OVERLAY" <<YAML
 image:
   tag: "${IMAGE_TAG}"
+priorityClasses:
+  enabled: ${PRIORITY_CLASSES}
 postgres:
   # 90 days of trace retention accumulate before the first prune; the size is
   # immutable after install (StatefulSet volumeClaimTemplate).

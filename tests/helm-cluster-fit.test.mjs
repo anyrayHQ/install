@@ -83,8 +83,10 @@ for (const [name, values] of Object.entries(topologies)) {
   });
 }
 
-test('Postgres is scheduled ahead of every serving pod', () => {
-  const out = render([]);
+const prioritized = ['priorityClasses.enabled=true'];
+
+test('with priorityClasses enabled, Postgres is scheduled ahead of every serving pod', () => {
+  const out = render(prioritized);
   const classes = new Map(docs(out).filter(d => field(d, /\nkind: (\S+)/) === 'PriorityClass')
     .map(d => [field(d, /\nmetadata:\n {2}name: (\S+)/), Number(field(d, /\nvalue: (-?\d+)/))]));
   const list = workloads(out);
@@ -100,17 +102,28 @@ test('Postgres is scheduled ahead of every serving pod', () => {
   }
 });
 
-test('priorityClasses.enabled=false renders no PriorityClass and no pod priority; the default adds nothing else cluster-wide', () => {
-  const clusterWide = out => docs(out).map(d => field(d, /\nkind: (\S+)/))
+test('by default the chart adds no PriorityClass, no pod priority and nothing else cluster-wide', () => {
+  const out = render([]);
+  const clusterWide = docs(out).map(d => field(d, /\nkind: (\S+)/))
     .filter(k => ['PriorityClass', 'ClusterRole', 'ClusterRoleBinding', 'Namespace', 'StorageClass', 'PersistentVolume', 'CustomResourceDefinition', 'IngressClass'].includes(k));
-  assert.deepEqual([...new Set(clusterWide(render([])))], ['PriorityClass']);
-  const off = render(['priorityClasses.enabled=false']);
-  assert.deepEqual(clusterWide(off), []);
-  assert.ok(!off.includes('priorityClassName'));
+  assert.deepEqual(clusterWide, []);
+  assert.ok(!out.includes('priorityClassName'));
+});
+
+test('enabling priorityClasses adds exactly the two PriorityClass objects', () => {
+  const kinds = docs(render(prioritized)).map(d => field(d, /\nkind: (\S+)/)).filter(k => k === 'PriorityClass');
+  assert.deepEqual(kinds, ['PriorityClass', 'PriorityClass']);
+});
+
+test('values from an older release (no priorityClasses map, as --reuse-values gives) still render, with and without the switch', () => {
+  assert.ok(!render(['priorityClasses=null']).includes('priorityClassName'));
+  const out = render(['priorityClasses.database=null', 'priorityClasses.serving=null', 'priorityClasses.enabled=true']);
+  assert.ok(out.includes('priorityClassName'));
+  assert.match(out, /\nvalue: 1000\n/);
 });
 
 test('a set priorityClassName still wins over the chart classes', () => {
-  const out = render(['priorityClassName=synthetic-class']);
+  const out = render(['priorityClassName=synthetic-class', ...prioritized]);
   assert.ok(workloads(out).every(w => w.priorityClass === 'synthetic-class'));
 });
 
@@ -137,7 +150,7 @@ test('an older optimizer image raises the connections needed even with a current
 
 test('the two PriorityClass names stay distinct for the longest namespace', () => {
   const namespace = 'n'.repeat(63);
-  const r = spawnSync('helm', ['template', 'fit-test', 'helm', '--namespace', namespace, '--set', 'host=anyray.example.com', '--set', 'postgres.storage=150Gi'], { encoding: 'utf8' });
+  const r = spawnSync('helm', ['template', 'fit-test', 'helm', '--namespace', namespace, '--set', 'host=anyray.example.com', '--set', 'postgres.storage=150Gi', '--set', 'priorityClasses.enabled=true'], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const names = docs(r.stdout).filter(d => field(d, /\nkind: (\S+)/) === 'PriorityClass').map(d => field(d, /\nmetadata:\n {2}name: (\S+)/));
   assert.equal(new Set(names).size, 2);

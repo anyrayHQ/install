@@ -119,7 +119,7 @@ YAML
 
 install_chart() {
   h install anyray "$CHART" --namespace "$NS" --create-namespace --set host=anyray.example.com \
-    --set postgres.storage=150Gi "$@" >/dev/null || { echo "helm install failed"; exit 1; }
+    --set postgres.storage=150Gi --set priorityClasses.enabled=true "$@" >/dev/null || { echo "helm install failed"; exit 1; }
 }
 
 command -v "$KWOKCTL" >/dev/null || { echo "$KWOKCTL not found" >&2; exit 2; }

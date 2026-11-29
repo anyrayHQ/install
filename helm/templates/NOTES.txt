@@ -65,7 +65,7 @@ Availability of this release:
 {{- end }}
 {{- if include "anyray.gatewayAutoscaling" . }}
 
-Capacity: the gateway autoscaler (up to {{ .Values.gateway.autoscaling.maxReplicas }} pods requesting {{ .Values.gateway.resources.requests.cpu }} CPU each) needs a node autoscaler or spare nodes; the defaults fit 5 nodes of 4 vCPU, 3 at the start.
+Capacity: the gateway autoscaler (up to {{ .Values.gateway.autoscaling.maxReplicas }} pods requesting {{ .Values.gateway.resources.requests.cpu }} CPU each) needs a node autoscaler or spare nodes; the defaults fit 6 nodes of 4 vCPU, 2 at the start.
 {{- end }}
 
 Docs: https://docs.anyray.ai

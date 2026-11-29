@@ -3,7 +3,7 @@
 # ci/cluster-defaults.env. On a home install it requires:
 #   - every pod scheduled at the floor, and a rolling restart of all three Deployments completing;
 #   - the same with the gateway at the autoscaler's maximum (the replica count is set directly);
-#   - Postgres placed before a gateway pod that has waited longer, when room appears.
+#   - Postgres coming back after a waiting gateway pod took the room it left.
 # Usage:  tests/cluster-fit-live.sh [chart-dir]     (default: ./helm)
 #   CLUSTER_DEFAULTS_FILE overrides ci/cluster-defaults.env; KWOKCTL names the binary.
 # Needs docker, kwokctl, kubectl, helm and jq. Uses its own kubeconfig and workdir, never
@@ -148,7 +148,7 @@ expect_settled "maximum ($GATEWAY_MAX gateway pods)"
 log "rolling restart at the maximum"
 expect_rollout "maximum"
 
-log "Postgres before a waiting gateway pod"
+log "Postgres back after a waiting gateway pod took its room"
 h uninstall anyray --namespace "$NS" >/dev/null || { echo "helm uninstall failed"; exit 1; }
 k delete namespace "$NS" --wait=true >/dev/null
 k delete pv anyray-fit-postgres --wait=true >/dev/null
@@ -157,8 +157,10 @@ add_volume
 add_node 0
 install_chart --set gateway.replicas=1 --set optimizer.replicas=1 --set proxy.replicas=1
 wait_for 120 all_running || { echo "the single-node install never settled"; show_pending; exit 1; }
-used="$(k get pods -A -o json | jq '[.items[] | select(.spec.nodeName == "fit-node-0") | .spec.containers[].resources.requests.cpu // "0m" | rtrimstr("m") | tonumber] | add')"
-gateway_cpu="$(k -n "$NS" get deploy anyray-gateway -o jsonpath='{.spec.template.spec.containers[0].resources.requests.cpu}' | tr -d m)"
+# The API prints 1000m as "1", so read every quantity through one converter.
+milli='def milli: if endswith("m") then rtrimstr("m") | tonumber else tonumber * 1000 end;'
+used="$(k get pods -A -o json | jq "$milli"' [.items[] | select(.spec.nodeName == "fit-node-0") | .spec.containers[].resources.requests.cpu // "0m" | milli] | add')"
+gateway_cpu="$(k -n "$NS" get deploy anyray-gateway -o json | jq -r "$milli"' .spec.template.spec.containers[0].resources.requests.cpu | milli')"
 # A system pod holds the rest of the node, leaving the gateway pod 100m short.
 ballast=$((ANYRAY_NODE_USABLE_CPU_M - used - gateway_cpu + 100))
 [ "$ballast" -gt 0 ] || { echo "no room for the ballast pod: $used of $ANYRAY_NODE_USABLE_CPU_M used"; exit 1; }
@@ -176,21 +178,19 @@ k -n "$NS" scale deploy/anyray-gateway --replicas=2 >/dev/null
 waiting_gateway() { live_pods | jq -e '[.[] | select(.metadata.name | startswith("anyray-gateway-")) | select(.status.phase == "Pending")] | length == 1' >/dev/null; }
 wait_for 60 waiting_gateway || { echo "the second gateway pod is not waiting"; show_pending; exit 1; }
 old_uid="$(k -n "$NS" get pod anyray-postgres-0 -o jsonpath='{.metadata.uid}')"
-k cordon fit-node-0 >/dev/null
-k -n "$NS" delete pod anyray-postgres-0 --wait=true >/dev/null
-postgres_waiting() { [ "$(k -n "$NS" get pod anyray-postgres-0 -o jsonpath='{.status.phase}')" = Pending ]; }
-wait_for 60 postgres_waiting || { echo "the replacement Postgres pod is not waiting"; show_pending; exit 1; }
-# Let the scheduler's retry back-off of both waiting pods lapse, so only priority and age order them.
-sleep 15
-k uncordon fit-node-0 >/dev/null
+# Postgres leaves (a node drain, an eviction) and the gateway pod that waits takes its room.
+k -n "$NS" scale statefulset/anyray-postgres --replicas=0 >/dev/null
+gateway_took_room() { [ "$(live_pods | jq '[.[] | select(.metadata.name | startswith("anyray-gateway-")) | select(.status.phase == "Running")] | length')" = 2 ]; }
+wait_for 60 gateway_took_room || { echo "the waiting gateway pod did not take the room Postgres left"; show_pending; exit 1; }
+k -n "$NS" scale statefulset/anyray-postgres --replicas=1 >/dev/null
 postgres_back() {
   [ "$(k -n "$NS" get pod anyray-postgres-0 -o jsonpath='{.status.phase}')" = Running ] \
     && [ "$(k -n "$NS" get pod anyray-postgres-0 -o jsonpath='{.metadata.uid}')" != "$old_uid" ]
 }
 if wait_for 60 postgres_back; then
-  ok "room appeared and Postgres was scheduled before the gateway pod that had waited longer"
+  ok "Postgres came back although a gateway pod had taken its room"
 else
-  bad "room appeared and the waiting gateway pod took it; Postgres is still $(k -n "$NS" get pod anyray-postgres-0 -o jsonpath='{.status.phase}')"
+  bad "Postgres is still $(k -n "$NS" get pod anyray-postgres-0 -o jsonpath='{.status.phase}') after the gateway pod took its room"
   show_pending
 fi
 

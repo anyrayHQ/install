@@ -128,3 +128,18 @@ test('an external database limit refuses a render that needs more connections an
     assert.match(r.stderr, new RegExp(`postgres\\.external\\.maxConnections.*\\b${needed}\\b`), extra.join(' '));
   }
 });
+
+test('an older optimizer image raises the connections needed even with a current gateway', () => {
+  const r = helm(['postgres.enabled=false', 'postgres.external.databaseUrl=postgres://synthetic@db.example.com/anyray', 'postgres.external.maxConnections=288', 'images.optimizer.tag=v1.10.420']);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /postgres\.external\.maxConnections.*\b324\b/);
+});
+
+test('the two PriorityClass names stay distinct for the longest namespace', () => {
+  const namespace = 'n'.repeat(63);
+  const r = spawnSync('helm', ['template', 'fit-test', 'helm', '--namespace', namespace, '--set', 'host=anyray.example.com', '--set', 'postgres.storage=150Gi'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const names = docs(r.stdout).filter(d => field(d, /\nkind: (\S+)/) === 'PriorityClass').map(d => field(d, /\nmetadata:\n {2}name: (\S+)/));
+  assert.equal(new Set(names).size, 2);
+  assert.ok(names.every(n => n.includes(namespace)));
+});

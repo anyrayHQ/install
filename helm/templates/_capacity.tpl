@@ -9,9 +9,9 @@
 {{- end -}}
 {{- end }}
 
-{{/* PriorityClass is cluster-wide, so the name carries the namespace to keep two releases apart. */}}
+{{/* PriorityClass is cluster-wide, so the name carries the namespace to keep two releases apart (a DNS subdomain: no 63 limit). */}}
 {{- define "anyray.priorityClassFullname" -}}
-{{- printf "%s-%s-%s" (include "anyray.fullname" .context) .context.Release.Namespace .tier | trunc 63 | trimSuffix "-" -}}
+{{- printf "%s-%s-%s" (include "anyray.fullname" .context) .context.Release.Namespace .tier -}}
 {{- end }}
 
 {{/*
@@ -19,9 +19,10 @@ Postgres connections the pods can open at the autoscalers' maximum, plus the one
 each Deployment surges while it rolls. Images before v1.10.431 open more per pod.
 */}}
 {{- define "anyray.connectionsNeeded" -}}
-{{- $current := include "anyray.atLeastAppVersion" (dict "component" "gateway" "floor" "v1.10.431" "context" .) -}}
-{{- $perGateway := ternary 24 47 (not (empty $current)) -}}
-{{- $perOptimizer := ternary 8 20 (not (empty $current)) -}}
+{{- $gatewayCurrent := include "anyray.atLeastAppVersion" (dict "component" "gateway" "floor" "v1.10.431" "context" .) -}}
+{{- $optimizerCurrent := include "anyray.atLeastAppVersion" (dict "component" "optimizer" "floor" "v1.10.431" "context" .) -}}
+{{- $perGateway := ternary 24 47 (not (empty $gatewayCurrent)) -}}
+{{- $perOptimizer := ternary 8 20 (not (empty $optimizerCurrent)) -}}
 {{- $gateway := ternary .Values.gateway.autoscaling.maxReplicas (int (include "anyray.gatewayReplicas" .)) (not (empty (include "anyray.gatewayAutoscaling" .))) | int -}}
 {{- $gateway = add $gateway (ternary 0 1 .Values.gateway.persistence.enabled) -}}
 {{- $inference := 0 -}}

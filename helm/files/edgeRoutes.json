@@ -73,6 +73,11 @@
       "target": "management"
     },
     {
+      "path": "/v1beta1",
+      "pathType": "Prefix",
+      "target": "inference"
+    },
+    {
       "path": "/public",
       "pathType": "Prefix",
       "target": "management"
@@ -278,6 +283,12 @@
           "path": {
             "type": "Exact",
             "value": "/openapi.json"
+          }
+        },
+        {
+          "path": {
+            "type": "PathPrefix",
+            "value": "/v1beta1"
           }
         },
         {

@@ -162,6 +162,19 @@
 - name: ANYRAY_MAX_BODY_BYTES
   value: {{ . | quote }}
 {{- end }}
+{{- /* Outlive the regions guide's 3600 s load balancer idle timeout, or the pod closes sockets it still pools (502s). */}}
+{{- $own := list }}
+{{- range (.Values.gateway.extraEnv | default list) }}
+{{- $own = append $own (toString .name) }}
+{{- end }}
+{{- if not (has "ANYRAY_KEEPALIVE_TIMEOUT_MS" $own) }}
+- name: ANYRAY_KEEPALIVE_TIMEOUT_MS
+  value: "3700000"
+{{- end }}
+{{- if not (has "ANYRAY_HEADERS_TIMEOUT_MS" $own) }}
+- name: ANYRAY_HEADERS_TIMEOUT_MS
+  value: "3705000"
+{{- end }}
 {{- with .Values.gateway.extraEnv }}
 {{- toYaml . | nindent 0 }}
 {{- end }}

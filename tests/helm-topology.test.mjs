@@ -172,6 +172,18 @@ test('region: with request signing, the gateway holds the private key and the op
   assert.doesNotMatch(doc(render(region), 'Deployment', 'anyray-gateway'), /ANYRAY_OPTIMIZER_SIGNING_KEY/);
 });
 
+test('region: the gateway holds idle connections past a 3600 s load balancer idle timeout', () => {
+  const g = doc(render(region), 'Deployment', 'anyray-gateway');
+  assert.match(g, /- name: ANYRAY_KEEPALIVE_TIMEOUT_MS\n\s+value: "3700000"\n/);
+  assert.match(g, /- name: ANYRAY_HEADERS_TIMEOUT_MS\n\s+value: "3705000"\n/);
+  const own = doc(render([...region, 'gateway.extraEnv[0].name=ANYRAY_KEEPALIVE_TIMEOUT_MS', 'gateway.extraEnv[0].value=7200000', 'gateway.extraEnv[1].name=ANYRAY_HEADERS_TIMEOUT_MS', 'gateway.extraEnv[1].value=7205000']), 'Deployment', 'anyray-gateway');
+  assert.equal(own.match(/- name: ANYRAY_KEEPALIVE_TIMEOUT_MS\n/g)?.length, 1);
+  assert.equal(own.match(/- name: ANYRAY_HEADERS_TIMEOUT_MS\n/g)?.length, 1);
+  assert.match(own, /- name: ANYRAY_KEEPALIVE_TIMEOUT_MS\n\s+value: "?7200000"?\n/);
+  assert.match(own, /- name: ANYRAY_HEADERS_TIMEOUT_MS\n\s+value: "?7205000"?\n/);
+  assert.doesNotMatch(doc(render(['ingress.enabled=true']), 'Deployment', 'anyray-gateway'), /ANYRAY_KEEPALIVE_TIMEOUT_MS|ANYRAY_HEADERS_TIMEOUT_MS/);
+});
+
 test('region: the gateway keeps the concurrency cap and auth-fail limit', () => {
   const g = doc(render([...region, 'gateway.maxConcurrentRequests=7', 'gateway.authFailLimit=8']), 'Deployment', 'anyray-gateway');
   assert.match(g, /- name: ANYRAY_MAX_CONCURRENT_REQUESTS\n\s+value: "7"\n/);

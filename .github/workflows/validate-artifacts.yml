@@ -441,6 +441,8 @@ jobs:
       # Runs the drain script under node (preinstalled on ubuntu-latest).
       - name: Stop drain contract (Cloud Map callers survive a roll)
         run: python3 ci/test-quicklaunch-drain.py
+      - name: Gateway probes (container on /livez, ALB on the readiness route)
+        run: python3 ci/test-quicklaunch-gateway-probe.py
       - name: Template stays within CloudFormation size limits
         run: |
           set -euo pipefail

@@ -1,3 +1,4 @@
+# single | split | region. region runs a second region against a home (README "Topology").
 topology: single
 
 inference:
@@ -102,8 +103,10 @@ image:
 # setting from you before it can start.
 autoUpdate:
   enabled: true
-  # Daily, outside working hours. Standard cron, in timeZone below.
-  schedule: "30 3 * * *"
+  # Standard cron, in timeZone below. Empty: daily at 03:30, or every 5 minutes
+  # under topology: region, where the job sets the region's images to the build
+  # home's gateways run (read from the region gateway) and never past it.
+  schedule: ""
   # IANA name, e.g. "Europe/Berlin". Empty uses the cluster's zone (UTC on most).
   timeZone: ""
   image:
@@ -205,6 +208,15 @@ affinity: {}
 tolerations: []
 topologySpreadConstraints: []
 priorityClassName: ""
+
+# Opt-in scheduling order for when room is short: Postgres, then the gateway, optimizer and proxy.
+# Two cluster-wide PriorityClass objects; turning this on changes every pod, so they roll once.
+priorityClasses:
+  enabled: false
+  database:
+    value: 1000
+  serving:
+    value: 500
 
 # Global rollout / termination defaults, applied to every pod. Any component block
 # below can override one by setting the same key; unlike the scheduling fields
@@ -339,21 +351,45 @@ podDisruptionBudget:
 
 # Gateway
 gateway:
-  # Two, so the gateway survives losing one. This is only possible because
-  # persistence is off below; with the ReadWriteOnce volume mounted the chart
-  # refuses anything above 1.
-  replicas: 2
-  # Opt-in. Scaling IN terminates pods mid-session, and each one costs money:
-  # spend rows still being written are dropped, open streams are cut, and the
-  # per-pod prefix memo that keeps a fail-open turn byte-identical starts cold on
-  # every new pod. Fixed replicas give the redundancy without that churn. Needs
-  # gateway.persistence.enabled=false and a metrics server; size the database's
-  # connection limit for maxReplicas first (see postgres.maxConnections).
+  # Unset, the chart runs the gateway under the autoscaler below (it needs
+  # persistence off and a metrics server); with the autoscaler off it runs two
+  # pods, so it survives losing one. Setting a number here pins the count and
+  # turns the autoscaler off unless you set autoscaling.enabled=true yourself.
+  # With the ReadWriteOnce volume mounted the chart refuses anything above 1.
+  replicas: null
+  # Unset (null), on unless gateway.replicas is set, gateway.persistence.enabled
+  # is true, topology is split or the gateway image is older than v1.10.431
+  # (about 47 connections a pod). true or false overrides that.
+  #
+  # Scale-in is slow on purpose: a stopping pod keeps serving for the pre-stop
+  # pause (5 s), then on SIGTERM stops accepting, lets open streams finish and
+  # settles pending usage writes, for up to 90 s (ANYRAY_SHUTDOWN_DRAIN_MS)
+  # inside the 120 s grace period. Rows are lost only when that drain runs out.
+  # A new pod starts with a cold per-pod prefix memo. The behavior block removes
+  # one pod per 5 minutes, after 10 minutes below the target; scale-out has no wait.
+  #
+  # Database ceiling: each gateway pod opens up to 24 Postgres connections and
+  # each optimizer pod up to 8. At maxReplicas 10 with two optimizers that is
+  # 256 of the 300 the bundled Postgres allows (postgres.maxConnections); a
+  # rollout surge adds one gateway and one optimizer pod (32 more, 288 in all).
+  # Raise that limit before raising maxReplicas, and
+  # size an external Postgres the same way.
+  #
+  # Under topology: region each pod also polls home once a second for each of
+  # the 3 copies (keys, config, budgets): 3 requests a second per region pod to
+  # home's gateway, so a region at 10 pods asks home for 30 a second.
   autoscaling:
-    enabled: false
+    enabled: null
     minReplicas: 2
     maxReplicas: 10
     targetCPUUtilizationPercentage: 70
+    behavior:
+      scaleDown:
+        stabilizationWindowSeconds: 600
+        policies:
+          - type: Pods
+            value: 1
+            periodSeconds: 300
   service:
     type: ClusterIP
     # Set for NodePort installs, for example: 30787
@@ -365,11 +401,15 @@ gateway:
   # Claude Code sessions sending 300k-960k-token prompts took a gateway from
   # 300 MB to the cap within minutes, and it was OOM-killed four times in 40
   # minutes (Anyray prod, 2026-10-09). The 2 Gi limit matches the AWS
-  # quicklaunch task. The request stays at 512Mi so a default install still
-  # fits the nodes in the sizing guide.
+  # quicklaunch task. The memory request stays at 512Mi so a default install
+  # still fits the nodes in the sizing guide. The CPU request is near real use (a
+  # pod used 0.8 to 0.9 CPU at 8 to 10 large requests a second) because the
+  # autoscaler measures against it; at 250m any real load asked for the maximum.
+  # Three such pods fill a 4-vCPU node; the cluster the defaults fit is in
+  # ci/cluster-defaults.env.
   resources:
     requests:
-      cpu: "250m"
+      cpu: "1000m"
       memory: "512Mi"
     limits:
       cpu: "1000m"
@@ -549,9 +589,9 @@ optimizer:
     enabled: false
     size: 1Gi
     storageClass: ""
-  # Requests stay at 1 vCPU / 2 GB so the pod still schedules on the 2-vCPU
-  # nodes the install scripts create (AKS D2s_v5, 2/4 GB managed nodes); raising
-  # them would leave an upgraded optimizer Pending. Limits allow 2 vCPU / 4 GB of
+  # Requests stay at 1 vCPU / 2 GB so the pod still schedules on the nodes in
+  # ci/cluster-defaults.env (4 vCPU / 16 GB); raising them would leave an
+  # upgraded optimizer Pending. Limits allow 2 vCPU / 4 GB of
   # burst: the optimizer runs onnxruntime synchronously on the Node event loop
   # and holds every in-flight request body, and one ~600k-token agent session
   # sending a turn every few seconds drove a 2 GB cap to 93% in four minutes,
@@ -710,6 +750,8 @@ postgres:
     databaseUrlSecretKeyRef: {}
     # name: anyray-external-postgres
     # key: DATABASE_URL
+    # The database's connection limit; a render whose pods can open more is refused (288 at the defaults).
+    maxConnections: null
 
 # Gateway→optimizer request signing.
 #

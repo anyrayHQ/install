@@ -236,8 +236,8 @@ check('the home gateway keeps every home secret',
 check('the home gateway holds no region token', 'ANYRAY_REGION_TOKEN' not in hsec)
 check('the home optimizer keeps the admin token and content key and is not in region mode',
       {'ANYRAY_ADMIN_TOKEN', 'ANYRAY_CONTENT_KEY'} <= set(hosec) and 'ANYRAY_REGION_GATEWAY_URL' not in hoenv)
-check('the home gateway check still reads readiness',
-      "localhost:8787/'" in json.dumps(hgw['HealthCheck']['Command']), hgw['HealthCheck']['Command'])
+check('the home gateway check reads liveness, as main\'s gateway probe requires',
+      '/livez' in json.dumps(hgw['HealthCheck']['Command']), hgw['HealthCheck']['Command'])
 check('8789 is not opened on a home', all(p['ContainerPort'] != 8789 for p in hgw['PortMappings']))
 for kept in ('ProxyTask', 'ProxyServiceV2', 'ConsoleListener', 'DeploymentTokenSecret', 'UpdaterApi'):
     check('a home keeps %s' % kept, kept in H)

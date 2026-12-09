@@ -1,4 +1,4 @@
-{{- if .Values.gateway.autoscaling.enabled }}
+{{- if include "anyray.gatewayAutoscaling" . }}
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
@@ -20,6 +20,10 @@ spec:
         target:
           type: Utilization
           averageUtilization: {{ .Values.gateway.autoscaling.targetCPUUtilizationPercentage }}
+  {{- with .Values.gateway.autoscaling.behavior }}
+  behavior:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 {{- end }}
 {{- if .Values.optimizer.autoscaling.enabled }}
 ---
@@ -45,7 +49,7 @@ spec:
           type: Utilization
           averageUtilization: {{ .Values.optimizer.autoscaling.targetCPUUtilizationPercentage }}
 {{- end }}
-{{- if .Values.proxy.autoscaling.enabled }}
+{{- if and .Values.proxy.autoscaling.enabled (ne .Values.topology "region") }}
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler

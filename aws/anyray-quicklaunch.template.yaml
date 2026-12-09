@@ -129,7 +129,7 @@ Parameters:
       multiple with commas.
   ImageTag:
     Type: String
-    Default: v1.10.636
+    Default: v1.10.678
     AllowedPattern: '^v[0-9]+\.[0-9]+\.[0-9]+$'
     ConstraintDescription: Must be an immutable Anyray release tag such as v1.10.120.
     Description: >-
@@ -1369,6 +1369,13 @@ Resources:
                     - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/*'
                     - !Sub 'arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*'
                     - !Sub 'arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:application-inference-profile/*'
+                # The gateway's /v1/rerank calls the Agents runtime Rerank API,
+                # which also needs InvokeModel on the rerank model (above).
+                # AWS documents no resource scope for Rerank, so `*`.
+                - Effect: Allow
+                  Action:
+                    - bedrock:Rerank
+                  Resource: '*'
                 # Newer Claude token counts fall back to mantle, which
                 # authorizes requests against account project resources.
                 - Effect: Allow
@@ -2034,9 +2041,10 @@ Resources:
       # slow moment to pull a healthy task, and pulling a good target is itself
       # the outage. Three misses = 30s, still half the AWS default.
       #
-      # This cannot restart anything — ECS container replacement is driven by the
-      # task definition's own HealthCheck, not by this. The worst case is a
-      # briefly slow gateway leaving rotation and rejoining 20s later.
+      # Past the service's HealthCheckGracePeriodSeconds, ECS also replaces a
+      # task this check holds unhealthy, so a gateway still without a lease
+      # then is replaced; the container HealthCheck (/livez) never replaces one
+      # for that. A briefly slow gateway only leaves rotation and rejoins 20s later.
       HealthCheckIntervalSeconds: 10
       HealthCheckTimeoutSeconds: 5
       HealthyThresholdCount: 2
@@ -2332,14 +2340,11 @@ Resources:
               - { Name: ANYRAY_OPTIMIZER_TOKEN, ValueFrom: !GetAtt AppSecrets.OptimizerTokenArn }
               - { Name: ANYRAY_PSEUDONYM_SALT, ValueFrom: !GetAtt AppSecrets.SaltArn }
               - { Name: ANYRAY_DEPLOYMENT_TOKEN, ValueFrom: !Ref DeploymentTokenSecret }
+          # /livez, not `/`: a leaseless gateway answers `/` 503 (readiness), and
+          # so does a region whose home is out of reach. A restart fixes neither.
+          # The ALB still routes on `/`.
           HealthCheck:
-            # A region's `/` answers 503 whenever home is out of reach (its
-            # copies go stale), and a restart cannot bring home back, so its
-            # container check is liveness only. The ALB still routes on `/`.
-            Command: !If
-              - IsRegion
-              - [CMD-SHELL, 'node -e "fetch(''http://localhost:8787/livez'').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"']
-              - [CMD-SHELL, 'node -e "fetch(''http://localhost:8787/'').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"']
+            Command: [CMD-SHELL, 'node -e "fetch(''http://localhost:8787/livez'').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"']
             Interval: 10
             Timeout: 5
             Retries: 10

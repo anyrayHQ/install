@@ -107,6 +107,11 @@ fallback.
 {{- end -}}
 {{- end }}
 
+{{- /* The roll's schedule: the value when set, else every 5 minutes for a region (it is not ready until moved to home's build) and nightly elsewhere. */}}
+{{- define "anyray.autoUpdateSchedule" -}}
+{{- .Values.autoUpdate.schedule | default (ternary "*/5 * * * *" "30 3 * * *" (eq .Values.topology "region")) -}}
+{{- end }}
+
 {{/*
 Whether an effective image tag is a MOVING channel — one whose digest changes
 under it — rather than an immutable pinned build.
@@ -212,7 +217,7 @@ back to the global (Go templates treat 0 as empty).
 {{- $affinity := $overrides.affinity | default $context.Values.affinity -}}
 {{- $tolerations := $overrides.tolerations | default $context.Values.tolerations -}}
 {{- $topologySpreadConstraints := $overrides.topologySpreadConstraints | default $context.Values.topologySpreadConstraints -}}
-{{- $priorityClassName := $overrides.priorityClassName | default $context.Values.priorityClassName -}}
+{{- $priorityClassName := $overrides.priorityClassName | default $context.Values.priorityClassName | default (include "anyray.defaultPriorityClass" (dict "component" $component "context" $context)) -}}
 {{- $terminationGrace := $context.Values.terminationGracePeriodSeconds -}}
 {{- if hasKey $overrides "terminationGracePeriodSeconds" -}}
 {{- $terminationGrace = $overrides.terminationGracePeriodSeconds -}}
@@ -603,6 +608,19 @@ silently keeps the old single-replica posture.
        ANY-407 had already stopped per-pod mints under content mode off). */}}
 {{- define "anyray.multiOptimizerFloor" -}}v1.10.403{{- end }}
 
+{{- /* First appVersion whose region pod stays not ready when it is newer than home or home's build is unknown; an older one serves without that check. */}}
+{{- define "anyray.regionFloor" -}}v1.10.637{{- end }}
+
+{{- /* Region mode switches the chart sets itself under topology=region; extraEnv would flip a home pod into region mode. */}}
+{{- define "anyray.regionModeEnv" -}}
+{{- list "ANYRAY_REGION_TOKEN" "ANYRAY_REGION_GATEWAY_URL" | toJson -}}
+{{- end }}
+
+{{- /* Home-only env a region refuses to start with; topologyValidation keeps it out of both extraEnvs. */}}
+{{- define "anyray.regionForbiddenEnv" -}}
+{{- list "ANYRAY_ADMIN_TOKEN" "ANYRAY_DEPLOYMENT_TOKEN" "ANYRAY_CONTENT_KEY" "ANYRAY_METERING_ENABLED" "ANYRAY_PSEUDONYM_SALT" "ANYRAY_OBSERVABILITY_DB_URL" | toJson -}}
+{{- end }}
+
 {{- /* Optimizer replica count. An explicit value wins; unset resolves to 2, or
        to 1 wherever a default of 2 would render stricter than chart 0.7.x did
        (persistence on, or an image below the multi-replica floor). */}}
@@ -858,5 +876,16 @@ BYO /v1/record path, which full-stack installs don't use.
 {{- end }}
 
 {{- define "anyray.gatewayReplicas" -}}
-{{- if eq .Values.topology "split" -}}2{{- else -}}{{ .Values.gateway.replicas }}{{- end -}}
+{{- if or (eq .Values.topology "split") (kindIs "invalid" .Values.gateway.replicas) -}}2{{- else -}}{{ .Values.gateway.replicas }}{{- end -}}
+{{- end }}
+
+{{- /* "true" when the gateway runs under its HPA. An unset autoscaling.enabled
+       follows what the install already pinned: a replica count, a data volume or
+       the split topology keeps its fixed gateway, as does an image older than
+       v1.10.431, whose pods open about 47 connections each (24 from then on). */}}
+{{- define "anyray.gatewayAutoscaling" -}}
+{{- $enabled := .Values.gateway.autoscaling.enabled -}}
+{{- if kindIs "invalid" $enabled -}}
+{{- if and (kindIs "invalid" .Values.gateway.replicas) (not .Values.gateway.persistence.enabled) (ne .Values.topology "split") (include "anyray.atLeastAppVersion" (dict "component" "gateway" "floor" "v1.10.431" "context" .)) -}}true{{- end -}}
+{{- else if $enabled -}}true{{- end -}}
 {{- end }}

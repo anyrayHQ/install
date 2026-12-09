@@ -12,6 +12,7 @@ in-process — there is no separate observability backend to run.
 - Kubernetes 1.24+
 - Helm 3.10+
 - A default StorageClass (or set `*.storageClass` in values)
+- For the default pods: a cluster of 2 nodes of 4 vCPU and 16 GB that can grow to 6 (see [Scaling](#scaling))
 - A target namespace that already exists, if you install outside your current namespace
 - `setup.sh --k8s --connect <adt_token>` run locally to generate the Secret manifest
 
@@ -193,7 +194,7 @@ release's instance label, so a second release in the same namespace is untouched
 | Value | Default | What it does |
 | --- | --- | --- |
 | `autoUpdate.enabled` | `true` | Arms the roll. Renders nothing unless `image.tag` can actually move, so a pinned install is never restarted onto the same build. Set `false` to keep a moving tag without a scheduled roll. |
-| `autoUpdate.schedule` | `"30 3 * * *"` | Standard cron. Daily, outside working hours. |
+| `autoUpdate.schedule` | `""` | Standard cron. Empty runs daily at 03:30, or every 5 minutes under `topology: region`; a value you set wins in both. |
 | `autoUpdate.timeZone` | `""` | IANA name (`Europe/Berlin`). Empty uses the cluster's zone. Needs Kubernetes 1.27+. |
 | `autoUpdate.image.repository` / `.tag` | `registry.k8s.io/kubectl` / `v1.33.0` | Any kubectl within one minor of your cluster. Mirrored by `global.imageRegistry` like every other image. The upstream image has no `latest` tag, so this is always explicit. |
 | `autoUpdate.resources` | 10m/32Mi → 100m/128Mi | Per container: the image resolvers, the pin step, and kubectl. Each makes a few API calls at most. |
@@ -203,6 +204,36 @@ It needs a `Role` (never a `ClusterRole`) granting `get`, `list` and `patch` on
 `apps/deployments` in this namespace, and `get` on `pods`: `get`/`list` resolve
 the label selector, `patch` pins the image and stamps the restart annotation, and
 the pod read is the Job reading its own resolved digests. Nothing else.
+
+#### In a region: follow home's build
+
+Under `topology: region` the job does not follow the channel. A region must
+never run a newer build than home: home refuses data it cannot read, and the
+region's usage queue stops at that row. So every 5 minutes (by default) the job asks the region
+gateway which build home's gateways run (`GET /v1/region-home-build` on
+`gateway-internal:8789`) and acts on the answer:
+
+| Answer | What the job does |
+| --- | --- |
+| Home's build is known and the region runs it | Nothing. No patch, no restart. |
+| Home's build is known and differs | Sets the optimizer, then the gateway image to that release tag (`public.ecr.aws/anyray/gateway:v1.10.619`). The Deployments roll as usual; a run that stops half way is finished by the next. |
+| Unknown, stale or unreachable | Nothing. It logs `hold: <reason>`. |
+
+The region gateway reports home's lowest build over its last 10 minutes of
+answers, and home reports the lowest build among its live gateway pods, so a
+region waits until every home pod has moved. A region gateway older than this
+answers 404, and a home older than this sends no build: in both cases the job
+holds. It follows home down as well as up, so a home rollback moves the region
+back. With `global.imageRegistry`, mirror the release tags too.
+
+An optimizer pinned to its own tag (`images.optimizer.tag`) is left alone. The
+job's `Role` here grants only `get` and `patch` on the gateway and optimizer
+Deployments. A manual `helm upgrade` renders the channel tag again; the next
+run (every 5 minutes) moves the region back to home's build.
+
+Known issue: after the job sets an image, `helm upgrade` with Helm 4
+(server-side apply) fails with a field-ownership conflict on the image field.
+The nightly roll's pin has the same effect.
 
 **Under ArgoCD or Flux, prefer pinning in Git over this roll.** A Job that
 patches Deployments competes with the controller that owns them. Leave
@@ -685,19 +716,45 @@ The optimizer resolves to one replica instead of two when
 `v1.10.403` (a retrieval handle minted on one pod may not resolve on another).
 Set `optimizer.replicas` to override.
 
-Two replicas of everything need about 3 vCPU of requests, plus 1 vCPU while an
-optimizer rolls, so give the cluster at least three 2-vCPU nodes or a cluster
-autoscaler (the Azure script enables one).
+The gateway runs under a CPU autoscaler by default: 2 to 10 pods, each
+requesting 1 vCPU, scaling out at 70% of that. Setting `gateway.replicas` pins
+the count and turns the autoscaler off (set `gateway.autoscaling.enabled: true`
+to keep both: the autoscaler wins). It is also off with
+`gateway.persistence.enabled: true`, under `topology: split` and for a gateway
+image older than `v1.10.431`. It needs a metrics server. Scale-in removes one
+pod every 5 minutes, after 10 minutes below
+the target (`gateway.autoscaling.behavior`); scale-out has no wait. A scaled-in
+pod stops accepting, lets open streams finish and settles its usage writes for up
+to 90 seconds inside the 120-second grace period; rows are lost only if that
+drain runs out. A new pod starts with a cold prefix memo.
 
-**Autoscaling is available but off.** Scaling in terminates pods mid-session:
-spend rows still being written can be dropped, long streams are cut, and a
-removed optimizer resets the gateway connections still pointed at it, which
-sends those turns unoptimized and busts the prompt cache on warm sessions. Fixed
-replicas give the redundancy without that churn. If you enable it, raise
-`postgres.maxConnections` for `maxReplicas` first:
+The default pods are sized for 2 nodes of 4 vCPU and 16 GB that can grow to 6
+(`ci/cluster-defaults.env`). Two gateways, two optimizers and the rest request
+about 4.3 vCPU, so 2 nodes hold them, and a rollout of one Deployment at a time
+fits too.
+Each node needs 3200m CPU free after the cloud's own pods and your add-ons (an
+ingress controller on these nodes counts); measured free on a 4 vCPU EKS node:
+3180-3280m, so check `kubectl describe node`. An auto-update roll restarts the
+gateway, optimizer and proxy together and adds 2.1 vCPU: that needs the node
+autoscaler or a third node. The gateway autoscaler needs one too: its maximum of
+10 pods, with the other pods and a rollout's extra pods, fits 5 of the 6. The
+Azure script creates a new pool with its autoscaler on; GKE Autopilot adds nodes
+itself. A cluster built from smaller nodes needs more of them, since a 1 vCPU pod
+fills most of a 2-vCPU node.
+
+On the upgrade that first turns the autoscaler on, Helm drops `replicas` from
+the live Deployment and Kubernetes briefly runs one pod until the autoscaler
+raises it to 2, so run that upgrade in a quiet window. `helm upgrade
+--reuse-values` keeps the previous release's values, old defaults included (the fixed count and the 250m request); use
+`--reset-then-reuse-values` to take the new ones.
+
+The other workloads' autoscaling is available but off (`<component>.autoscaling.enabled`).
+A removed optimizer resets the gateway connections still pointed at it, which
+sends those turns unoptimized and busts the prompt cache on warm sessions. If you
+enable one, raise `postgres.maxConnections` for `maxReplicas` first:
 
 ```yaml
-gateway:
+optimizer:
   autoscaling:
     enabled: true
     minReplicas: 2
@@ -705,10 +762,93 @@ gateway:
 ```
 
 `postgres.maxConnections` defaults to 300. From v1.10.431, each gateway pod
-opens up to 24 connections at peak, and each optimizer pod up to 8, so the
-default two of each use up to 64. On older images, each gateway pod uses about 47
-and each optimizer pod about 20, or ~135 for two of each. Raise the limit before raising replicas or enabling an HPA. For
-external Postgres, size its limit the same way.
+opens up to 24 connections at peak, and each optimizer pod up to 8. The default
+gateway ceiling of 10 pods and two optimizers use up to 256 of the 300, and a
+rollout adds one gateway and one optimizer pod (32 more, 288 in all). On older images, each gateway pod uses about
+47 and each optimizer pod about 20. Raise the limit before raising `maxReplicas`.
+For external Postgres, size its limit the same way.
+
+Under `topology: region` every gateway pod also polls home once a second for
+each of its 3 copies (keys, config, budgets): 3 requests a second per region
+pod to home's gateway, so a region at 10 pods asks home for 30 a second.
+
+### Scheduling order
+
+Off by default, so an upgrade changes nothing. Set `priorityClasses.enabled: true`
+and, when room is short, Postgres is placed first, then the gateway, optimizer and
+proxy. The chart creates two cluster-wide `PriorityClass` objects named after the
+release namespace: `database` (1000) for Postgres and `serving` (500,
+`preemptionPolicy: Never`) for the rest. A waiting serving pod never evicts another
+pod; a waiting Postgres pod may evict a lower-priority one, in another namespace
+too. Creating the classes needs rights beyond one namespace, and every pod
+template changes, so the gateway, optimizer and proxy roll once and the bundled
+Postgres restarts once (`/v1` fails closed while it is down): turn it on in a quiet
+window. A `priorityClassName` set globally or on a component wins over these.
+
+## Topology
+
+`topology` picks what the release runs. The default, `single`, is everything
+above.
+
+**`split`** adds an `inference` Deployment and a `gateway-inference` Service for
+model traffic, so model requests scale apart from management. It needs Ingress or
+HTTPRoute and a gateway image of `v1.10.563` or newer. `inference.host` optionally
+gives model traffic its own hostname. The Secret is the same as `single`.
+
+```yaml
+topology: split
+ingress:
+  enabled: true
+inference:
+  host: inference.anyray.example.com
+```
+
+**`region`** runs a second region against an existing home install. The release
+runs the gateway and the optimizer on their own Postgres (bundled or
+`postgres.external`), with no proxy and no console. Every Ingress or HTTPRoute
+path goes to the gateway, which forwards management requests home. It needs gateway
+and optimizer images of `v1.10.637` or newer. Mint the region on home first; the
+token carries the region name and home's URL. Home offers the region to Connect at
+`https://<host>`, or at `gateway.publicUrl` when set, so that must be the region's
+own public address.
+
+```yaml
+topology: region
+host: eu.anyray.example.com
+ingress:
+  enabled: true
+```
+
+The region's Secret holds only these keys:
+
+| Key | Value |
+|---|---|
+| `ANYRAY_REGION_TOKEN` | the token home returned when you added the region |
+| `ANYRAY_OPTIMIZER_TOKEN` | a new random value for this region |
+| `POSTGRES_PASSWORD` | the bundled Postgres password (omit with `postgres.external`) |
+
+`setup.sh` writes both files. Save the token to a file first, so it never
+reaches your shell history:
+
+```bash
+./setup.sh --k8s --region --host eu.anyray.example.com --region-token-file region-token
+```
+
+It writes `anyray-secrets.yaml` with exactly the keys above and `my-values.yaml`
+with `topology: region`, and refuses `--connect`, `--claim` and every other home
+flag. It also refuses a directory that already holds a home install's files.
+
+The chart refuses home-only variables in `gateway.extraEnv` or
+`optimizer.extraEnv` under `region`: `ANYRAY_ADMIN_TOKEN`,
+`ANYRAY_DEPLOYMENT_TOKEN`, `ANYRAY_CONTENT_KEY`, `ANYRAY_METERING_ENABLED`,
+`ANYRAY_PSEUDONYM_SALT` and `ANYRAY_OBSERVABILITY_DB_URL`.
+
+A `region` release also creates the ClusterIP Service `gateway-internal` on port
+8789. The region optimizer pulls home's state through it, and the update job
+reads home's build there. Never route it from an Ingress or HTTPRoute. With
+`networkPolicy.enabled`, only this release's optimizer and update job pods reach
+8789. See [Regions](https://docs.anyray.ai/operate/regions) for health and
+operations.
 
 ## External Postgres
 
@@ -724,7 +864,15 @@ postgres:
     databaseUrlSecretKeyRef:
       name: anyray-external-postgres
       key: DATABASE_URL
+    maxConnections: 300   # the database's own limit
 ```
+
+Size the database's connection limit for the pods at the autoscalers' maximum
+plus the one pod each Deployment adds while it rolls: 24 connections per gateway
+pod and 8 per optimizer pod (47 and 20 on images before `v1.10.431`). The
+defaults need 288: (10 + 1) gateway pods and (2 + 1) optimizer pods. With
+`maxConnections` set, the chart refuses a render that needs more and names the
+number. Left unset, it checks nothing.
 
 If the managed database sits behind a firewall or security-group allowlist,
 permit **both the gateway and the optimizer pods** (in practice: the cluster's

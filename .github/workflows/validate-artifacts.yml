@@ -296,6 +296,8 @@ jobs:
         with:
           version: v3.16.3
           token: ${{ github.token }}
+      - name: setup.sh --k8s --region writes only region secrets, refuses home ones, and renders
+        run: npm run test:setup-region
       - name: setup.sh --k8s secrets + values render against the chart
         run: |
           set -euo pipefail
@@ -445,6 +447,8 @@ jobs:
       # Runs the drain script under node (preinstalled on ubuntu-latest).
       - name: Stop drain contract (Cloud Map callers survive a roll)
         run: python3 ci/test-quicklaunch-drain.py
+      - name: Gateway probes (container on /livez, ALB on the readiness route)
+        run: python3 ci/test-quicklaunch-gateway-probe.py
       - name: Template stays within CloudFormation size limits
         run: |
           set -euo pipefail
@@ -605,6 +609,8 @@ jobs:
       # not just the generator's source.
       - name: datastore sizing is in sync across every install artifact
         run: ci/check-storage-defaults.sh
+      - name: cluster size is in sync across every script and guide that quotes it
+        run: ci/check-cluster-defaults.sh
 
   shell:
     runs-on: ubuntu-latest

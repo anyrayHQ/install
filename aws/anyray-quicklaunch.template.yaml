@@ -1256,6 +1256,13 @@ Resources:
                     - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/*'
                     - !Sub 'arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*'
                     - !Sub 'arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:application-inference-profile/*'
+                # The gateway's /v1/rerank calls the Agents runtime Rerank API,
+                # which also needs InvokeModel on the rerank model (above).
+                # AWS documents no resource scope for Rerank, so `*`.
+                - Effect: Allow
+                  Action:
+                    - bedrock:Rerank
+                  Resource: '*'
                 # Newer Claude token counts fall back to mantle, which
                 # authorizes requests against account project resources.
                 - Effect: Allow

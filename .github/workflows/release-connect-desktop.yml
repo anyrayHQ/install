@@ -851,10 +851,9 @@ jobs:
           <!doctype html>
           <html lang="en">
           <body>
-          <p>If any of these deprecated Anyray components are on this Mac, the installer removes them: the anyray-connect command-line package and the Fleet endpoint agent.</p>
+          <p>If the deprecated anyray-connect command-line package is on this Mac, the installer removes it.</p>
           <ul>
           <li>Anyray Connect CLI package (ai.anyray.connect)</li>
-          <li>fleetd (com.fleetdm.orbit.base.pkg)</li>
           </ul>
           </body>
           </html>
@@ -1048,10 +1047,9 @@ jobs:
           readme="$(find "$expanded_pkg" -type f -name connect-desktop-readme.html -print -quit)"
           [ -n "$readme" ] || { echo '::error::PKG contains no Installer readme'; exit 1; }
           grep -Fq \
-            'If any of these deprecated Anyray components are on this Mac, the installer removes them: the anyray-connect command-line package and the Fleet endpoint agent.' \
+            'If the deprecated anyray-connect command-line package is on this Mac, the installer removes it.' \
             "$readme"
           grep -Fq 'ai.anyray.connect' "$readme"
-          grep -Fq 'com.fleetdm.orbit.base.pkg' "$readme"
           package_info="$(find "$expanded_pkg" -type f -name PackageInfo -print -quit)"
           [ -n "$package_info" ] || { echo '::error::PKG contains no component PackageInfo'; exit 1; }
           test "$(xmllint --xpath 'string(/pkg-info/bundle/@path)' "$package_info")" \
@@ -1116,10 +1114,6 @@ jobs:
           fleet_var_log='/var/log/orbit/orbit.log'
           owned_fleet_root="$RUNNER_TEMP/connect-desktop-owned-fleet-root"
           owned_fleet_pkg="$RUNNER_TEMP/connect-desktop-owned-fleet.pkg"
-          plist_fleet_root="$RUNNER_TEMP/connect-desktop-plist-fleet-root"
-          plist_fleet_pkg="$RUNNER_TEMP/connect-desktop-plist-fleet.pkg"
-          foreign_fleet_root="$RUNNER_TEMP/connect-desktop-foreign-fleet-root"
-          foreign_fleet_pkg="$RUNNER_TEMP/connect-desktop-foreign-fleet.pkg"
           foreign="$RUNNER_TEMP/foreign-anyray-connect"
           foreign_owned=false
           # A throwaway non-root account proves an ordinary user can read and run
@@ -1229,6 +1223,23 @@ jobs:
               --install-location / \
               --ownership recommended \
               "$fleet_component_pkg"
+          }
+          # The installers no longer touch fleetd (ANY-3365): an Anyray-owned one stays as planted.
+          assert_fleetd_untouched() {
+            if ! pkgutil --pkg-info "$fleet_receipt" >/dev/null 2>&1; then
+              echo "::error::$1 removed the Anyray fleetd receipt"
+              exit 1
+            fi
+            if ! sudo /bin/launchctl print system/com.fleetdm.orbit >/dev/null 2>&1; then
+              echo "::error::$1 unloaded the Anyray fleetd daemon"
+              exit 1
+            fi
+            sudo test -f "$fleet_plist"
+            sudo test -x "$fleet_binary"
+            sudo test -f "$fleet_secret"
+            test "$(sudo readlink /usr/local/bin/orbit)" = /opt/orbit
+            sudo test -f "$fleet_osquery_log"
+            sudo test -f "$fleet_var_log"
           }
           for path in \
             "$installed_app" \
@@ -1343,21 +1354,7 @@ jobs:
             exit 1
           fi
           sudo test ! -e "$retired_plist"
-          if pkgutil --pkg-info "$fleet_receipt" >/dev/null 2>&1; then
-            echo '::error::desktop PKG left the Anyray fleetd receipt behind'
-            exit 1
-          fi
-          if sudo /bin/launchctl print system/com.fleetdm.orbit >/dev/null 2>&1; then
-            echo '::error::desktop PKG left the Anyray fleetd daemon loaded'
-            exit 1
-          fi
-          sudo test ! -e "$fleet_plist"
-          sudo test ! -e "$fleet_root/bin"
-          sudo test ! -e "$fleet_secret"
-          sudo test ! -e /usr/local/bin/orbit
-          sudo test ! -L /usr/local/bin/orbit
-          sudo test -f "$fleet_osquery_log"
-          sudo test -f "$fleet_var_log"
+          assert_fleetd_untouched 'desktop PKG'
           sudo test -d /usr/local/bin
           usr_local_bin_after="$(stat -f '%i %u %g %Lp' /usr/local/bin)"
           test "$usr_local_bin_after" = "$usr_local_bin_before" || {
@@ -1422,31 +1419,10 @@ jobs:
             echo '::error::uninstall left the PKG receipt behind'
             exit 1
           fi
-
-          build_fleet_pkg \
-            "$plist_fleet_root" \
-            "$plist_fleet_pkg" \
-            '/opt/orbit/anyray-enroll-secret.txt'
-          sudo installer -pkg "$plist_fleet_pkg" -target /
-          sudo /bin/launchctl bootstrap system "$fleet_plist"
+          assert_fleetd_untouched 'uninstall.sh'
 
           sudo installer -pkg "$pkg" -target /
           pkgutil --pkg-info ai.anyray.connect-tray >/dev/null
-          if pkgutil --pkg-info "$fleet_receipt" >/dev/null 2>&1; then
-            echo '::error::desktop PKG left the plist-referenced fleetd receipt behind'
-            exit 1
-          fi
-          if sudo /bin/launchctl print system/com.fleetdm.orbit >/dev/null 2>&1; then
-            echo '::error::desktop PKG left the plist-referenced fleetd daemon loaded'
-            exit 1
-          fi
-          sudo test ! -e "$fleet_plist"
-          sudo test ! -e "$fleet_root/bin"
-          sudo test ! -e "$fleet_secret"
-          sudo test ! -e /usr/local/bin/orbit
-          sudo test ! -L /usr/local/bin/orbit
-          sudo test -f "$fleet_osquery_log"
-          sudo test -f "$fleet_var_log"
           sudo test -L "$launcher"
           test "$(sudo readlink "$launcher")" \
             = '/Applications/Anyray Connect.app/Contents/MacOS/anyray-connect'
@@ -1468,33 +1444,7 @@ jobs:
             echo '::error::the uninstaller pkg left its own receipt behind'
             exit 1
           fi
-
-          build_fleet_pkg \
-            "$foreign_fleet_root" \
-            "$foreign_fleet_pkg" \
-            '/opt/orbit/foreign-enroll-secret.txt'
-          sudo installer -pkg "$foreign_fleet_pkg" -target /
-          sudo /bin/launchctl bootstrap system "$fleet_plist"
-
-          sudo installer -pkg "$pkg" -target /
-          pkgutil --pkg-info ai.anyray.connect-tray >/dev/null
-          pkgutil --pkg-info "$fleet_receipt" >/dev/null
-          sudo /bin/launchctl print system/com.fleetdm.orbit >/dev/null
-          sudo test -f "$fleet_plist"
-          sudo test -d "$fleet_root/bin"
-          sudo cmp \
-            "$foreign_fleet_root/opt/orbit/bin/orbit/macos/stable/orbit" \
-            "$fleet_binary"
-          sudo cmp "$foreign_fleet_root$fleet_plist" "$fleet_plist"
-          sudo test ! -e "$fleet_secret"
-          sudo test -f "$fleet_osquery_log"
-          sudo test -f "$fleet_var_log"
-          sudo test -d /var/lib/orbit
-          sudo test -L /usr/local/bin/orbit
-          test "$(sudo readlink /usr/local/bin/orbit)" = /opt/orbit
-          sudo test -L "$launcher"
-          test "$(sudo readlink "$launcher")" \
-            = '/Applications/Anyray Connect.app/Contents/MacOS/anyray-connect'
+          assert_fleetd_untouched 'the uninstaller pkg'
 
   teardown-mac:
     needs: [provision-mac, build-macos-unsigned, sign-macos, verify-macos-signed]
@@ -2677,15 +2627,16 @@ jobs:
           cli_deb_installed=false
           cli_rpm_installed=false
           fleet_deb_installed=false
-          fleet_rpm_installed=false
+          orbit_service_started=false
           account_created=false
           cleanup() {
             if [ "$rpm_installed" = true ]; then as_root rpm --dbpath "$rpm_database" -e "$rpm_name" >/dev/null 2>&1 || true; fi
             if [ "$deb_installed" = true ]; then as_root dpkg -r "$deb_name" >/dev/null 2>&1 || true; fi
             if [ "$cli_deb_installed" = true ]; then as_root dpkg -r anyray-connect >/dev/null 2>&1 || true; fi
             if [ "$cli_rpm_installed" = true ]; then as_root rpm --dbpath "$rpm_database" -e anyray-connect >/dev/null 2>&1 || true; fi
+            # The fixture has no prerm, so stop the unit this run started before removing it.
+            if [ "$orbit_service_started" = true ]; then as_root systemctl disable --now orbit.service >/dev/null 2>&1 || true; fi
             if [ "$fleet_deb_installed" = true ]; then as_root dpkg -r fleet-osquery >/dev/null 2>&1 || true; fi
-            if [ "$fleet_rpm_installed" = true ]; then as_root rpm --dbpath "$rpm_database" -e fleet-osquery >/dev/null 2>&1 || true; fi
             if [ "$account_created" = true ]; then
               as_root pkill -KILL -u "$account" >/dev/null 2>&1 || true
               as_root userdel "$account" || true
@@ -2787,45 +2738,28 @@ jobs:
             test "$($SUDO sha256sum "$scheduler")" = "$scheduler_before"
           )
 
-          orbit_service_started=false
           start_orbit_service_if_available() {
-            orbit_service_started=false
             if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
               as_root systemctl daemon-reload
               as_root systemctl enable --now orbit.service
               as_root systemctl is-active --quiet orbit.service
               orbit_service_started=true
             else
-              echo '::notice::systemd is unavailable; skipping the running/enabled orbit.service assertions'
+              echo '::notice::systemd is unavailable; skipping the running orbit.service assertion'
             fi
           }
-          assert_orbit_removed() {
-            test ! -e /usr/lib/systemd/system/orbit.service
-            test ! -e /opt/orbit
-            # `systemctl enable` writes this wants-target symlink outside the
-            # package's own file list, so removal must be checked explicitly; the
-            # check is a plain file test and needs no systemd. `-e` alone is not
-            # enough: once its target unit file is gone the symlink is dangling,
-            # and `-e` follows links, so a stale link would false-pass that test.
-            wants_link=/etc/systemd/system/multi-user.target.wants/orbit.service
-            if [ -e "$wants_link" ] || [ -L "$wants_link" ]; then
-              echo "::error::desktop package left an orbit.service wants-target symlink behind: $wants_link"
+          # The installers no longer touch fleetd (ANY-3365): a planted fleet-osquery stays installed and running.
+          assert_orbit_untouched() {
+            if ! dpkg-query -W -f='${db:Status-Status}\n' fleet-osquery 2>/dev/null | grep -Fxq installed; then
+              echo "::error::$1 removed fleet-osquery"
               exit 1
             fi
-            if [ "$orbit_service_started" = true ]; then
-              orbit_enabled_state="$(as_root systemctl is-enabled orbit.service 2>&1)" || true
-              case "$orbit_enabled_state" in
-                disabled|*'No such file or directory'*|*'not-found'*)
-                  ;;
-                *)
-                  echo "::error::desktop package left orbit.service enabled: $orbit_enabled_state"
-                  exit 1
-                  ;;
-              esac
-              if as_root systemctl is-active --quiet orbit.service; then
-                echo '::error::desktop package left orbit.service running'
-                exit 1
-              fi
+            test -x /opt/orbit/bin/orbit
+            test -f /usr/lib/systemd/system/orbit.service
+            test -f /opt/orbit/osquery_log/x.log
+            if [ "$orbit_service_started" = true ] && ! as_root systemctl is-active --quiet orbit.service; then
+              echo "::error::$1 stopped orbit.service"
+              exit 1
             fi
           }
 
@@ -2847,17 +2781,12 @@ jobs:
           test -f /opt/orbit/osquery_log/x.log
           start_orbit_service_if_available
           assert_existing_state_untouched
-          # apt performs both declared Conflicts/Replaces transactions.
+          # apt performs the declared Conflicts/Replaces transaction for the CLI package.
           as_root apt-get install -y "$PWD/$deb"
           deb_installed=true
           cli_deb_installed=false
           assert_existing_state_untouched
-          if dpkg-query -W -f='${db:Status-Status}\n' fleet-osquery 2>/dev/null | grep -Fxq installed; then
-            echo '::error::desktop deb left fleet-osquery installed'
-            exit 1
-          fi
-          fleet_deb_installed=false
-          assert_orbit_removed
+          assert_orbit_untouched 'desktop deb'
           test ! -e /etc/xdg/autostart/anyray-connect-managed-enroll.desktop
           test ! -e /usr/lib/systemd/user/anyray-connect-managed-enroll.service
           uninstall=/usr/lib/anyray-connect/uninstall.sh
@@ -2888,6 +2817,7 @@ jobs:
             exit 1
           fi
           deb_installed=false
+          assert_orbit_untouched 'uninstall.sh'
           if [ "$expected_user_verb" = uninstall ]; then
             printf '%s\n' "$uninstall_stdout" | grep -Fq '"user":"complete"'
             test ! -e "$existing_home/.anyray"
@@ -2906,28 +2836,14 @@ jobs:
           state_before="$(as_root sha256sum "$state")"
 
           cli_rpm="$(find "$fixture_root/cli/pkgs" -name '*.rpm' -print -quit)"
-          fleet_rpm="$(find "$fixture_root/fleet/pkgs" -name '*.rpm' -print -quit)"
           test -n "$cli_rpm"
-          test -n "$fleet_rpm"
           as_root rpm --dbpath "$rpm_database" -i --nodeps "$cli_rpm"
           cli_rpm_installed=true
-          as_root rpm --dbpath "$rpm_database" -i --nodeps "$fleet_rpm"
-          fleet_rpm_installed=true
-          test -x /opt/orbit/bin/orbit
-          test -f /usr/lib/systemd/system/orbit.service
-          test -f /opt/orbit/osquery_log/x.log
-          start_orbit_service_if_available
           assert_existing_state_untouched
           as_root rpm --dbpath "$rpm_database" -U --nodeps "$rpm"
           rpm_installed=true
           cli_rpm_installed=false
           assert_existing_state_untouched
-          if rpm --dbpath "$rpm_database" -q fleet-osquery; then
-            echo '::error::desktop rpm left fleet-osquery installed'
-            exit 1
-          fi
-          fleet_rpm_installed=false
-          assert_orbit_removed
           test ! -e /etc/xdg/autostart/anyray-connect-managed-enroll.desktop
           test ! -e /usr/lib/systemd/user/anyray-connect-managed-enroll.service
           test -x /usr/lib/anyray-connect/uninstall.sh

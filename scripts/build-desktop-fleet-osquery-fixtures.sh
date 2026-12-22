@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Synthetic fleet-osquery replacement fixtures, built with the same pinned
-# nfpm as build-desktop-cli-migration-fixtures.sh from one YAML, so the deb
-# and rpm variants can never drift from each other.
+# A synthetic fleet-osquery deb, built with the same pinned nfpm as
+# build-desktop-cli-migration-fixtures.sh. The smoke plants it and proves the
+# desktop package leaves it installed and running.
 # Only for disposable installer CI; these fixtures are never release artifacts.
 set -euo pipefail
 fixture_root="$1"
@@ -41,7 +41,7 @@ printf '%s\n' 'fleet-osquery-runtime-sentinel' > /opt/orbit/osquery_log/x.log
 EOF
 chmod 0755 "$postinstall"
 
-# No prerm/%preun: the desktop package's own postinst stops/disables orbit.service, and the smoke asserts that.
+# No prerm: the smoke stops the unit it started before removing the package.
 cat > "$fixture_root/nfpm.yaml" <<EOF
 name: fleet-osquery
 arch: \${NFPM_ARCH}
@@ -52,7 +52,7 @@ priority: optional
 maintainer: Anyray CI <support@anyray.ai>
 homepage: https://docs.anyray.ai
 license: MIT
-description: Synthetic fleet-osquery replacement fixture for desktop installer CI
+description: Synthetic fleet-osquery fixture for desktop installer CI
 contents:
   - src: $orbit_bin
     dst: /opt/orbit/bin/orbit
@@ -69,4 +69,3 @@ EOF
 # A version every real candidate upgrades over.
 export NFPM_VERSION=0.0.1 NFPM_ARCH=amd64
 "$fixture_root/nfpm" package -f "$fixture_root/nfpm.yaml" -p deb -t "$fixture_root/pkgs/"
-"$fixture_root/nfpm" package -f "$fixture_root/nfpm.yaml" -p rpm -t "$fixture_root/pkgs/"

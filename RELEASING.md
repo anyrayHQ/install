@@ -1416,22 +1416,18 @@ source or GitHub App credential:
   `/usr/local/bin` symlink and shims and installs `uninstall.sh`), signs it
   with the Developer ID Installer certificate, and notarizes and staples it. A
   static Installer readme tells interactive users that the deprecated Anyray
-  Connect CLI package and fleetd are removed when present. The credential-free
+  Connect CLI package is removed when present. The credential-free
   `verify-macos-signed` job proves the final pkg refuses a foreign launcher,
   then sweeps a retired CLI receipt whose launcher is a copy of the signed
-  engine while reporting locked residue. It plants an installed and loaded
-  Anyray-owned fleetd receipt/runtime (secret file present) and asserts the
-  receipt, daemon, plist, secret, and `/usr/local/bin/orbit` symlink are all
-  gone while the audit logs and `/usr/local/bin` itself (birth time unchanged)
-  are retained. It then plants fleetd ownership via a plist reference alone,
-  with no secret file, and asserts that case is swept the same way; that case
-  leaves through the installed uninstaller pkg (`installer -pkg` on its
-  installed path, whose script deletes the directory it sits in) instead of
-  the script, after the payload copy's signature, staple, Gatekeeper verdict,
-  root authorization and byte-identical `uninstall.sh` are checked. Finally it
-  leaves a separately installed and loaded foreign Fleet agent, receipt, and
-  `/usr/local/bin/orbit` symlink untouched; it then exercises the real desktop
-  install, GUI migration smoke, symlink/helpers, and uninstall. Teardown
+  engine while reporting locked residue, with `/usr/local/bin` itself (birth
+  time unchanged) retained. The installers no longer touch fleetd (ANY-3365),
+  so the job also plants an installed and loaded Anyray-owned fleetd and
+  asserts its receipt, daemon, plist, secret, `/usr/local/bin/orbit` symlink
+  and logs are all still there after the install, after `uninstall.sh`, and
+  after the installed uninstaller pkg (`installer -pkg` on its installed path,
+  whose script deletes the directory it sits in), which runs after the payload
+  copy's signature, staple, Gatekeeper verdict, root authorization and
+  byte-identical `uninstall.sh` are checked. Teardown
   follows the signed smoke with `always()`. Installer writes pkg script output
   only to `/var/log/install.log`, so when the root smoke fails the job prints
   the scripts' lines from that run, each account's last per-user uninstall
@@ -1492,12 +1488,13 @@ the real uninstall:
   them with `aws s3 cp <uri>/ ./msi-logs/ --recursive` before the bucket's
   seven-day retention expires;
 - Ubuntu runs as a fixed `tester` account it creates and removes each run. It
-  installs synthetic legacy CLI (from `ci/nfpm.yaml`) and `fleet-osquery`
-  (from its own YAML) deb/rpm packages, both built with the same pinned nfpm
-  (test inputs, never release artifacts), around the candidate engine,
-  replaces both with the desktop package through the package manager, and
-  validates that their records, the `orbit.service` unit, and `/opt/orbit`
-  are gone, `/usr/bin/anyray-connect` belongs to the desktop package, and
+  installs synthetic legacy CLI deb/rpm packages (from `ci/nfpm.yaml`) around
+  the candidate engine and, on the deb leg, a synthetic `fleet-osquery` deb
+  (from its own YAML), both built with the same pinned nfpm (test inputs, never
+  release artifacts). It replaces the CLI package with the desktop package
+  through the package manager and validates that the CLI record is gone,
+  `fleet-osquery`, its `orbit.service` unit and `/opt/orbit` are untouched
+  (ANY-3365), `/usr/bin/anyray-connect` belongs to the desktop package, and
   `$HOME/.config/autostart/ai.anyray.connect-tray.desktop` (header and
   installed executable path) plus the CLI bootstrap files are as expected.
   It then exercises the fleet uninstall helper

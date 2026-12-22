@@ -227,10 +227,11 @@ describe('desktop release workflow safety contract', () => {
     );
     assert.match(
       sign,
-      /If any of these deprecated Anyray components are on this Mac, the installer removes them: the anyray-connect command-line package and the Fleet endpoint agent\./
+      /If the deprecated anyray-connect command-line package is on this Mac, the installer removes it\./
     );
     assert.match(sign, /Anyray Connect CLI package \(ai\.anyray\.connect\)/);
-    assert.match(sign, /fleetd \(com\.fleetdm\.orbit\.base\.pkg\)/);
+    // The installers no longer touch fleetd (ANY-3365), so the readme must not promise it.
+    assert.doesNotMatch(sign, /fleetd|com\.fleetdm|Fleet endpoint agent/);
     assert.match(sign, /--distribution "\$distribution_xml"/);
     assert.match(sign, /--resources "\$distribution_resources"/);
     assert.match(sign, /--package-path "\$RUNNER_TEMP"/);
@@ -258,7 +259,7 @@ describe('desktop release workflow safety contract', () => {
     );
     assert.match(
       verify,
-      /If any of these deprecated Anyray components are on this Mac, the installer removes them: the anyray-connect command-line package and the Fleet endpoint agent\./
+      /If the deprecated anyray-connect command-line package is on this Mac, the installer removes it\./
     );
   });
 
@@ -511,10 +512,7 @@ describe('desktop release workflow safety contract', () => {
     );
     const plistGoneCheck = mac.indexOf('sudo test ! -e "$retired_plist"', realInstall);
     const launcherSymlinkCheck = mac.indexOf('sudo test -L "$launcher"', realInstall);
-    const fleetdGoneCheck = mac.indexOf(
-      'if sudo /bin/launchctl print system/com.fleetdm.orbit >/dev/null 2>&1; then',
-      realInstall
-    );
+    const fleetdKeptCheck = mac.indexOf("assert_fleetd_untouched 'desktop PKG'", realInstall);
     // Bound every real-install assertion above by the uninstall that exercises this
     // case, or a foreign-block copy of the same line would satisfy these checks too.
     const ownedRealUninstall = mac.indexOf('sudo "$uninstall"', realInstall);
@@ -522,7 +520,7 @@ describe('desktop release workflow safety contract', () => {
     assert.ok(receiptGoneCheck > realInstall && receiptGoneCheck < ownedRealUninstall);
     assert.ok(plistGoneCheck > realInstall && plistGoneCheck < ownedRealUninstall);
     assert.ok(launcherSymlinkCheck > realInstall && launcherSymlinkCheck < ownedRealUninstall);
-    assert.ok(fleetdGoneCheck > realInstall && fleetdGoneCheck < ownedRealUninstall);
+    assert.ok(fleetdKeptCheck > realInstall && fleetdKeptCheck < ownedRealUninstall);
     assert.match(mac, /--identifier "\$fleet_receipt"/);
     assert.match(mac, /sudo "\$uninstall"/);
 
@@ -551,39 +549,54 @@ describe('desktop release workflow safety contract', () => {
     assert.match(publish, /needs\.smoke-linux-installers\.result == 'success'/);
   });
 
-  test('exercises owned and foreign fleetd branches after planting real receipts', () => {
+  test('leaves a planted Anyray-owned fleetd untouched through install and both uninstall routes', () => {
     const mac = job('verify-macos-signed');
     const after = (needle, anchor) => {
       const index = mac.indexOf(needle, anchor);
       assert.ok(index > anchor, `missing after anchored install: ${needle}`);
       return index;
     };
+    const between = (needle, lower, upper) => {
+      const index = mac.indexOf(needle, lower);
+      assert.ok(
+        index > lower && index < upper,
+        `missing between anchors: ${needle}`
+      );
+      return index;
+    };
 
+    // The installers stopped sweeping fleetd (ANY-3365): no case may expect it gone.
+    assert.doesNotMatch(mac, /left the [^\n]*fleetd/);
+    assert.doesNotMatch(mac, /plist_fleet|foreign_fleet/);
     assert.match(
       mac,
       /build_fleet_pkg\(\)[\s\S]*<string>\$fleet_secret_argument<\/string>/
     );
+    const untouched = mac.indexOf('assert_fleetd_untouched() {');
+    assert.ok(untouched > 0);
+    const untouchedBody = mac.slice(untouched, mac.indexOf('\n          }\n', untouched));
+    for (const check of [
+      'if ! pkgutil --pkg-info "$fleet_receipt" >/dev/null 2>&1; then',
+      'echo "::error::$1 removed the Anyray fleetd receipt"',
+      'if ! sudo /bin/launchctl print system/com.fleetdm.orbit >/dev/null 2>&1; then',
+      'echo "::error::$1 unloaded the Anyray fleetd daemon"',
+      'sudo test -f "$fleet_plist"',
+      'sudo test -x "$fleet_binary"',
+      'sudo test -f "$fleet_secret"',
+      'test "$(sudo readlink /usr/local/bin/orbit)" = /opt/orbit',
+      'sudo test -f "$fleet_osquery_log"',
+      'sudo test -f "$fleet_var_log"',
+    ]) {
+      assert.ok(untouchedBody.includes(check), `assert_fleetd_untouched lacks: ${check}`);
+    }
+
     const retiredPlant = mac.indexOf('sudo installer -pkg "$retired_pkg" -target /');
     const ownedSecret = mac.indexOf(
       "'/opt/orbit/anyray-enroll-secret.txt'",
       retiredPlant
     );
-    const foreignSecret = mac.indexOf(
-      "'/opt/orbit/foreign-enroll-secret.txt'",
-      ownedSecret
-    );
     const ownedBuild = mac.lastIndexOf('build_fleet_pkg', ownedSecret);
-    const foreignBuild = mac.lastIndexOf('build_fleet_pkg', foreignSecret);
-    assert.ok(ownedBuild > 0);
-    assert.ok(foreignBuild > ownedBuild);
-    assert.doesNotMatch(
-      mac.slice(
-        foreignBuild,
-        mac.indexOf('sudo installer -pkg "$foreign_fleet_pkg"', foreignBuild)
-      ),
-      /anyray-enroll-secret/
-    );
-
+    assert.ok(ownedBuild > retiredPlant);
     const ownedPlant = after(
       'sudo installer -pkg "$owned_fleet_pkg" -target /',
       ownedBuild
@@ -596,34 +609,16 @@ describe('desktop release workflow safety contract', () => {
       'sudo installer -pkg "$pkg" -target /',
       ownedBootstrap
     );
-    // Bound below AND above by the install/uninstall pair for this case, or a
-    // foreign-block copy of the same line (or a later case's) would pass too.
-    const exercisedUninstall = after('sudo "$uninstall"', ownedInstall);
-    const between = (needle, lower, upper) => {
-      const index = mac.indexOf(needle, lower);
-      assert.ok(
-        index > lower && index < upper,
-        `missing between anchors: ${needle}`
-      );
-      return index;
-    };
+    const scriptUninstall = after('sudo "$uninstall"', ownedInstall);
     for (const assertion of [
-      'if pkgutil --pkg-info "$fleet_receipt" >/dev/null 2>&1; then',
-      'if sudo /bin/launchctl print system/com.fleetdm.orbit >/dev/null 2>&1; then',
-      'sudo test ! -e "$fleet_plist"',
-      'sudo test ! -e "$fleet_root/bin"',
-      'sudo test ! -e "$fleet_secret"',
-      'sudo test ! -e /usr/local/bin/orbit',
-      'sudo test ! -L /usr/local/bin/orbit',
-      'sudo test -f "$fleet_osquery_log"',
-      'sudo test -f "$fleet_var_log"',
+      "assert_fleetd_untouched 'desktop PKG'",
       'sudo test -d /usr/local/bin',
       "usr_local_bin_after=\"$(stat -f '%i %u %g %Lp' /usr/local/bin)\"",
       "test \"$usr_local_bin_after\" = \"$usr_local_bin_before\" || {",
       'sudo test -f "$locked_cli_file"',
       'sudo grep -Fqx -- "$locked_cli_file" "$residue_marker"',
     ]) {
-      between(assertion, ownedInstall, exercisedUninstall);
+      between(assertion, ownedInstall, scriptUninstall);
     }
     // The /usr/local/bin gate: snapshot before the install, snapshot after, and a
     // mismatch that names both values and fails, in that order.
@@ -636,77 +631,14 @@ describe('desktop release workflow safety contract', () => {
     assert.ok(binAfter > ownedInstall && binCompare > binAfter && binDiag > binCompare && binExit > binDiag);
     assert.ok(binExit - binDiag < 200, 'the mismatch must exit 1 right after the diagnostic');
 
-    const plistBuild = after('build_fleet_pkg', exercisedUninstall);
-    const plistPlant = after(
-      'sudo installer -pkg "$plist_fleet_pkg" -target /',
-      plistBuild
-    );
-    const plistBootstrap = after(
-      'sudo /bin/launchctl bootstrap system "$fleet_plist"',
-      plistPlant
-    );
-    const plistInstall = after(
-      'sudo installer -pkg "$pkg" -target /',
-      plistBootstrap
-    );
-    // This case leaves through the uninstaller pkg, from its installed path.
-    const plistUninstall = after(
-      'sudo installer -pkg "$uninstaller" -target /',
-      plistInstall
-    );
-    const nextScriptUninstall = mac.indexOf('sudo "$uninstall"', plistInstall);
-    assert.ok(
-      nextScriptUninstall === -1 || plistUninstall < nextScriptUninstall,
-      'the script must not clear the machine before the uninstaller pkg runs'
-    );
-    for (const assertion of [
-      'if pkgutil --pkg-info "$fleet_receipt" >/dev/null 2>&1; then',
-      'if sudo /bin/launchctl print system/com.fleetdm.orbit >/dev/null 2>&1; then',
-      'sudo test ! -e "$fleet_plist"',
-      'sudo test ! -e "$fleet_root/bin"',
-      'sudo test ! -e "$fleet_secret"',
-      'sudo test ! -e /usr/local/bin/orbit',
-      'sudo test ! -L /usr/local/bin/orbit',
-      'sudo test -f "$fleet_osquery_log"',
-      'sudo test -f "$fleet_var_log"',
-    ]) {
-      between(assertion, plistInstall, plistUninstall);
-    }
-
-    const foreignPlant = after(
-      'sudo installer -pkg "$foreign_fleet_pkg" -target /',
-      plistUninstall
-    );
-    const foreignBootstrap = after(
-      'sudo /bin/launchctl bootstrap system "$fleet_plist"',
-      foreignPlant
-    );
-    const foreignInstall = after(
-      'sudo installer -pkg "$pkg" -target /',
-      foreignBootstrap
-    );
-    for (const assertion of [
-      'pkgutil --pkg-info ai.anyray.connect-tray >/dev/null',
-      'pkgutil --pkg-info "$fleet_receipt" >/dev/null',
-      'sudo /bin/launchctl print system/com.fleetdm.orbit >/dev/null',
-      'sudo test -f "$fleet_plist"',
-      'sudo test -d "$fleet_root/bin"',
-      String.raw`sudo cmp \
-            "$foreign_fleet_root/opt/orbit/bin/orbit/macos/stable/orbit" \
-            "$fleet_binary"`,
-      'sudo cmp "$foreign_fleet_root$fleet_plist" "$fleet_plist"',
-      'sudo test ! -e "$fleet_secret"',
-      'sudo test -f "$fleet_osquery_log"',
-      'sudo test -f "$fleet_var_log"',
-      'sudo test -d /var/lib/orbit',
-      'sudo test -L /usr/local/bin/orbit',
-      'test "$(sudo readlink /usr/local/bin/orbit)" = /opt/orbit',
-      'sudo test -L "$launcher"',
-      String.raw`test "$(sudo readlink "$launcher")" \
-            = '/Applications/Anyray Connect.app/Contents/MacOS/anyray-connect'`,
-    ]) {
-      after(assertion, foreignInstall);
-    }
+    // The second install leaves through the uninstaller pkg, from its installed path,
+    // and fleetd is still checked after each route.
+    const secondInstall = after('sudo installer -pkg "$pkg" -target /', scriptUninstall);
+    between("assert_fleetd_untouched 'uninstall.sh'", scriptUninstall, secondInstall);
+    const pkgUninstall = after('sudo installer -pkg "$uninstaller" -target /', secondInstall);
+    assert.equal(mac.indexOf('sudo "$uninstall"', secondInstall), -1,
+      'the script must not clear the machine before the uninstaller pkg runs');
+    after("assert_fleetd_untouched 'the uninstaller pkg'", pkgUninstall);
 
     const trapInstall = mac.indexOf('trap cleanup EXIT');
     const firstPlant = mac.indexOf('sudo install -m 0755 "$foreign" "$launcher"');
@@ -878,7 +810,7 @@ test('ships a signed, notarized uninstaller pkg inside the desktop PKG payload',
   );
   assert.ok(pkgUninstall > 0 && receiptCheck > pkgUninstall);
   assert.ok(
-    receiptCheck < verify.indexOf('build_fleet_pkg', pkgUninstall),
+    receiptCheck < verify.indexOf("assert_fleetd_untouched 'the uninstaller pkg'", pkgUninstall),
     'the receipt check belongs to the case that ran the uninstaller pkg'
   );
 });
@@ -1013,7 +945,7 @@ test('Linux upgrades exercise an installed CLI package before the desktop replac
   assert.ok(linux.indexOf(bootstrapGone, rpm) > rpm);
 });
 
-test('Linux fleet fixture builds deb and rpm from one nfpm YAML with no removal script', () => {
+test('Linux fleet fixture builds one deb with nfpm and no removal script', () => {
   assert.match(fleetFixture, /^set -euo pipefail$/m);
   assert.match(fleetFixture, /source ci\/nfpm-tool\.env/);
   assert.match(fleetFixture, /NFPM_TOOL_VERSION/);
@@ -1024,32 +956,53 @@ test('Linux fleet fixture builds deb and rpm from one nfpm YAML with no removal 
   assert.match(fleetFixture, /ExecStart=\/bin\/sleep infinity/);
   assert.match(fleetFixture, /opt\/orbit\/osquery_log\/x\.log/);
   assert.equal((fleetFixture.match(/NFPM_VERSION=0\.0\.1/g) ?? []).length, 1);
-  assert.equal((fleetFixture.match(/"\$fixture_root\/nfpm\.yaml"/g) ?? []).length, 3);
+  assert.equal((fleetFixture.match(/"\$fixture_root\/nfpm\.yaml"/g) ?? []).length, 2);
   assert.match(fleetFixture, /nfpm" package -f "\$fixture_root\/nfpm\.yaml" -p deb -t/);
-  assert.match(fleetFixture, /nfpm" package -f "\$fixture_root\/nfpm\.yaml" -p rpm -t/);
+  assert.doesNotMatch(fleetFixture, /-p rpm/);
   assert.doesNotMatch(fleetFixture, /rpmbuild/);
   assert.doesNotMatch(fleetFixture, /^\s*(preun|prerm):/m);
 });
 
-test('Linux smoke replaces planted fleet-osquery deb and rpm packages', () => {
+test('Linux smoke proves the desktop deb and uninstall.sh leave a planted fleet-osquery alone', () => {
   const linux = job('smoke-linux-installers');
   const fixture = linux.indexOf('build-desktop-fleet-osquery-fixtures.sh');
   const fleetDeb = linux.indexOf('as_root dpkg -i "$fleet_deb"');
   const desktopDeb = linux.indexOf('apt-get install -y "$PWD/$deb"');
-  const fleetRpm = linux.indexOf('as_root rpm --dbpath "$rpm_database" -i --nodeps "$fleet_rpm"');
-  const desktopRpm = linux.indexOf('as_root rpm --dbpath "$rpm_database" -U --nodeps "$rpm"');
+  const helperUninstall = linux.indexOf('uninstall_stdout="$(as_root "$uninstall")"');
+  const cliRpm = linux.indexOf('as_root rpm --dbpath "$rpm_database" -i --nodeps "$cli_rpm"');
   assert.ok(fixture > 0 && fixture < fleetDeb && fleetDeb < desktopDeb);
-  assert.ok(desktopDeb < fleetRpm && fleetRpm < desktopRpm);
+  assert.ok(desktopDeb < helperUninstall && helperUninstall < cliRpm);
+  const debKept = linux.indexOf("assert_orbit_untouched 'desktop deb'", desktopDeb);
+  const helperKept = linux.indexOf("assert_orbit_untouched 'uninstall.sh'", helperUninstall);
+  assert.ok(debKept > desktopDeb && debKept < helperUninstall);
+  assert.ok(helperKept > helperUninstall && helperKept < cliRpm);
+
+  const untouched = linux.indexOf('assert_orbit_untouched() {');
+  assert.ok(untouched > 0 && untouched < desktopDeb);
+  const body = linux.slice(untouched, linux.indexOf('\n          }\n', untouched));
+  for (const check of [
+    "if ! dpkg-query -W -f='${db:Status-Status}\\n' fleet-osquery 2>/dev/null | grep -Fxq installed; then",
+    'echo "::error::$1 removed fleet-osquery"',
+    'test -x /opt/orbit/bin/orbit',
+    'test -f /usr/lib/systemd/system/orbit.service',
+    'test -f /opt/orbit/osquery_log/x.log',
+    'if [ "$orbit_service_started" = true ] && ! as_root systemctl is-active --quiet orbit.service; then',
+    'echo "::error::$1 stopped orbit.service"',
+  ]) {
+    assert.ok(body.includes(check), `assert_orbit_untouched lacks: ${check}`);
+  }
   assert.match(linux, /systemctl enable --now orbit\.service/);
-  assert.match(linux, /systemd is unavailable; skipping the running\/enabled orbit\.service assertions/);
-  assert.match(linux, /wants_link=\/etc\/systemd\/system\/multi-user\.target\.wants\/orbit\.service/);
-  assert.match(linux, /if \[ -e "\$wants_link" \] \|\| \[ -L "\$wants_link" \]; then/);
-  assert.match(linux, /desktop package left an orbit\.service wants-target symlink behind: \$wants_link/);
-  assert.match(linux, /orbit_enabled_state="\$\(as_root systemctl is-enabled orbit\.service 2>&1\)" \|\| true/);
-  assert.match(linux, /desktop package left orbit\.service enabled: \$orbit_enabled_state/);
-  assert.match(linux, /dpkg-query -W -f='\$\{db:Status-Status\}\\n' fleet-osquery/);
-  assert.match(linux, /rpm --dbpath "\$rpm_database" -q fleet-osquery/);
-  assert.equal((linux.match(/assert_orbit_removed/g) ?? []).length, 3);
+  assert.match(linux, /systemd is unavailable; skipping the running orbit\.service assertion/);
+  // The fixture has no prerm, so cleanup stops the unit it started.
+  const cleanupStart = linux.indexOf('cleanup() {');
+  const trap = linux.indexOf('trap cleanup EXIT');
+  const stop = linux.indexOf('as_root systemctl disable --now orbit.service', cleanupStart);
+  const removeFleet = linux.indexOf('as_root dpkg -r fleet-osquery', cleanupStart);
+  assert.ok(cleanupStart > 0 && stop > cleanupStart && stop < removeFleet && removeFleet < trap);
+
+  // The installers stopped sweeping fleetd (ANY-3365); the rpm leg plants none.
+  assert.doesNotMatch(linux, /assert_orbit_removed|fleet_rpm|left fleet-osquery installed/);
+  assert.doesNotMatch(linux, /-q fleet-osquery/);
   assert.match(linux, /test -x "\$uninstall"/);
   assert.match(linux, /dpkg -S \/usr\/bin\/anyray-connect/);
   assert.match(linux, /rpm --dbpath "\$rpm_database" -qf --queryformat '%\{NAME\}' \/usr\/bin\/anyray-connect/);

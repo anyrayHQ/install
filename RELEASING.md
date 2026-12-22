@@ -1209,7 +1209,7 @@ and `present`):
 | --- | --- | --- |
 | Versioned release | `connect-desktop-staging-v<version>-<short-sha>`, prerelease | `connect-desktop-v<version>-<short-sha>`, full release |
 | Feed release (moving, prerelease) | `connect-desktop-staging` | `connect-desktop` |
-| Feed contents | `connect-desktop-staging.json` + `.asc` | `connect-desktop.json` + `.asc`, plus unversioned `anyray-connect-desktop-{macos-universal.pkg,windows-x64.msi,linux-x64.deb,linux-x64.rpm}` |
+| Feed contents | `connect-desktop-staging.json` + `.asc` | `connect-desktop.json` + `.asc`, plus unversioned `anyray-connect-desktop-{macos-universal.pkg,windows-x64.msi,linux-x64.deb,linux-x64.rpm}` and `connect-desktop-{macos,windows,linux}.json` + `.asc` |
 | Manifest `artifact` | `anyray-connect-desktop-staging` | `anyray-connect-desktop` |
 
 The channel names mirror the engine's lane table
@@ -1227,6 +1227,14 @@ docs download page and the console's enrollment page point at:
 `https://github.com/anyrayHQ/install/releases/download/connect-desktop/anyray-connect-desktop-macos-universal.pkg`,
 and likewise for the MSI, deb and rpm. They are byte-identical to the
 versioned release's files, and they move with the feed in one switch.
+
+`connect-desktop-{macos,windows,linux}.json` are each OS's own feed: a copy of the
+manifest of the newest release that has that OS. A release that ships without an
+OS leaves its feed where it was, so apps on that OS still find the newest release
+they can install. The app reads its OS's feed first and `connect-desktop.json`
+only when no host serves it. The monorepo's mirror (`scripts/connectMirror.mjs`)
+rejects a feed release holding a file it does not know, so a new file here lands
+there first.
 
 ### Releasing a build
 
@@ -1271,8 +1279,8 @@ abandoned `.pending` assets. If the new canonical pair is already valid and the
 switch succeeded, remove only the old `.previous` backups. Never delete or
 rebuild the versioned release to repair a feed.
 
-The desktop app fetches its channel's manifest (`connect-desktop-staging.json`
-or `connect-desktop.json`) from the feed release. It downloads the artifact named there from
+The desktop app fetches its OS's feed, or else its channel's manifest
+(`connect-desktop-staging.json` or `connect-desktop.json`), from the feed release. It downloads the artifact named there from
 the versioned prerelease. It verifies its sha256 from the manifest and its Apple
 or Microsoft signature before installing; no updater key exists.
 

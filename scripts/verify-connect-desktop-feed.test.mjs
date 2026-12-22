@@ -190,8 +190,9 @@ test('the stable feed serves its signed manifest plus one unversioned installer 
   assert.equal(create[2], 'connect-desktop');
   assert.ok(create.includes('--latest=false'));
   assert.deepEqual(calls.uploaded.map(([name]) => name), feedFiles('stable', version).map(({ name }) => name));
-  assert.deepEqual(calls.uploaded.slice(2).map(([, body]) => body), Object.keys(STABLE_DOWNLOADS));
+  assert.deepEqual(calls.uploaded.slice(2, 6).map(([, body]) => body), Object.keys(STABLE_DOWNLOADS));
   assert.ok(calls.uploaded.slice(2).every(([name]) => !name.includes(version)));
+  assert.ok(calls.uploaded.slice(6).every(([, body]) => body === JSON.stringify(manifest)), "each OS's own feed is the signed manifest");
 });
 
 test('the staging feed never carries installers, only the signed manifest pair', () => {
@@ -199,22 +200,22 @@ test('the staging feed never carries installers, only the signed manifest pair',
   assert.throws(() => feedFiles('production', '2.0.0'), /Unknown desktop channel/);
 });
 
-test('updating an existing stable feed switches all six assets and removes backups last', (t) => {
+test('updating an existing stable feed switches every asset and removes backups last', (t) => {
   const f = fixture(t, { channel: 'stable' });
-  assert.equal(f.names.length, 6);
+  assert.equal(f.names.length, 12);
   f.publish();
   assert.deepEqual(f.assets.map((asset) => asset.name), f.names);
-  assert.ok(f.assets.every((asset) => asset.id > 6), 'every live asset is a new upload');
+  assert.ok(f.assets.every((asset) => asset.id > 12), 'every live asset is a new upload');
   assert.ok(f.calls.findIndex((args) => args[1] === 'upload') < f.calls.findIndex((args) => args.includes('PATCH')));
   assert.ok(f.calls.findIndex((args) => args[1] === 'edit') < f.calls.findIndex((args) => args.includes('DELETE')));
 });
 
 test('a stable switch failing on an installer restores every old asset', (t) => {
-  // Asset 10 is the second installer's candidate: manifest pair and one installer already switched.
-  const f = fixture(t, { channel: 'stable', fail: (args) => args.includes('PATCH') && args[1].endsWith('/10') });
+  // Asset 16 is the second installer's candidate: manifest pair and one installer already switched.
+  const f = fixture(t, { channel: 'stable', fail: (args) => args.includes('PATCH') && args[1].endsWith('/16') });
   assert.throws(f.publish);
-  assert.deepEqual(f.assets.slice(0, 6).map((asset) => asset.name), f.names);
-  assert.ok(f.assets.slice(6).every((asset) => asset.name.endsWith('.pending')));
+  assert.deepEqual(f.assets.slice(0, 12).map((asset) => asset.name), f.names);
+  assert.ok(f.assets.slice(12).every((asset) => asset.name.endsWith('.pending')));
   assert.ok(!f.calls.some((args) => args.includes('DELETE')));
   assert.throws(f.publish, /Incomplete feed publication/);
 });
@@ -224,21 +225,37 @@ test('feedFiles keeps only the installer downloads whose source file is availabl
   const available = [`anyray-connect-desktop-${version}-macos-universal.pkg`];
   assert.deepEqual(
     feedFiles('stable', version, available).map(({ name }) => name),
-    ['connect-desktop.json', 'connect-desktop.json.asc', 'anyray-connect-desktop-macos-universal.pkg']
+    [
+      'connect-desktop.json',
+      'connect-desktop.json.asc',
+      'anyray-connect-desktop-macos-universal.pkg',
+      'connect-desktop-macos.json',
+      'connect-desktop-macos.json.asc',
+    ]
   );
   assert.equal(feedFiles('stable', version, []).length, 2);
-  assert.equal(feedFiles('stable', version).length, 6);
+  assert.equal(feedFiles('stable', version).length, 12);
 });
 
-test('a partial stable feed adds an OS download it never had and swaps the rest', (t) => {
+test("Linux's own feed moves only when the release has both of its packages", () => {
+  const version = '2.0.0';
+  const linux = (...suffixes) => feedFiles('stable', version, suffixes.map((suffix) => `anyray-connect-desktop-${version}${suffix}`))
+    .some(({ name }) => name === 'connect-desktop-linux.json');
+  assert.equal(linux('-linux-x64.deb'), false);
+  assert.equal(linux('-linux-x64.rpm'), false);
+  assert.equal(linux('-linux-x64.deb', '-linux-x64.rpm'), true);
+});
+
+test('a partial stable feed swaps the OSes it has and leaves the feed of a missing OS alone', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'feed-test-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const version = '2.0.0';
   const manifest = { version, tag: 'connect-desktop-v2.0.0-abcdef' };
   const present = ['-macos-universal.pkg', '-windows-x64.msi'].map((suffix) => `anyray-connect-desktop-${version}${suffix}`);
   for (const name of ['connect-desktop.json', 'connect-desktop.json.asc', ...present]) writeFileSync(join(directory, name), JSON.stringify(manifest));
-  // The live feed already serves the manifest pair and the macOS download only.
-  const assets = ['connect-desktop.json', 'connect-desktop.json.asc', 'anyray-connect-desktop-macos-universal.pkg']
+  // The live feed serves the manifest pair, the macOS download and feed, and the Linux feed of an older release.
+  const assets = ['connect-desktop.json', 'connect-desktop.json.asc', 'anyray-connect-desktop-macos-universal.pkg',
+    'connect-desktop-macos.json', 'connect-desktop-macos.json.asc', 'connect-desktop-linux.json', 'connect-desktop-linux.json.asc']
     .map((name, index) => ({ id: index + 1, name }));
   const run = (args) => {
     if (args[0] === 'release') {
@@ -258,7 +275,15 @@ test('a partial stable feed adds an OS download it never had and swaps the rest'
   assert.deepEqual(assets.map((asset) => asset.name).sort(), [
     'anyray-connect-desktop-macos-universal.pkg',
     'anyray-connect-desktop-windows-x64.msi',
+    'connect-desktop-linux.json',
+    'connect-desktop-linux.json.asc',
+    'connect-desktop-macos.json',
+    'connect-desktop-macos.json.asc',
+    'connect-desktop-windows.json',
+    'connect-desktop-windows.json.asc',
     'connect-desktop.json',
     'connect-desktop.json.asc',
   ]);
+  // The old assets keep their ids; every swapped one is a new upload.
+  assert.deepEqual(assets.filter(({ id }) => id <= 7).map(({ name }) => name), ['connect-desktop-linux.json', 'connect-desktop-linux.json.asc']);
 });

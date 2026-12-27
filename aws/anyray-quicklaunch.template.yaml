@@ -256,9 +256,10 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^[0-9]+$'
     Description: >-
-      Retention window in days. Prunes spend rows older than this (empty =
-      keep forever) and overrides the trace-store window (traces default to
-      90 days when empty).
+      Retention window in days. Prunes spend rows older than this (0 = keep
+      forever; empty = 90 days on a new install, forever on an older one) and
+      overrides the trace-store window (traces default to 90 days when 0 or
+      empty).
   RateLimitRpm:
     Type: String
     Default: ''

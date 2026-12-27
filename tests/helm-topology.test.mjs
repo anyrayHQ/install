@@ -370,3 +370,14 @@ test('the HPA ceiling, the optimizers and one surge pod of each stay under the b
   const used = (max + surge) * 24 + (optimizers + surge) * 8;
   assert.ok(used < limit, `${max}+${surge} gateways x 24 + ${optimizers}+${surge} optimizers x 8 = ${used} vs ${limit}`);
 });
+
+test('a spend retention of 0 reaches the gateway and the optimizer, quoted or not', () => {
+  const windows = values => {
+    const s = render(values);
+    return ['anyray-gateway', 'anyray-optimizer'].map(name => doc(s, 'Deployment', name).match(/- name: ANYRAY_SPEND_RETENTION_DAYS\n\s+value: (.+)\n/)?.[1]);
+  };
+  assert.deepEqual(windows(['gateway.spendRetentionDays=0']), ['"0"', '"0"']);
+  assert.deepEqual(windows(['gateway.spendRetentionDays=365']), ['"365"', '"365"']);
+  assert.deepEqual(windows([]), [undefined, undefined]);
+  assert.deepEqual(windows(['gateway.spendRetentionDays=null']), [undefined, undefined]);
+});

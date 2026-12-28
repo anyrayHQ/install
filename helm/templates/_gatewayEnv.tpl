@@ -107,9 +107,10 @@
 - name: ANYRAY_RATE_LIMIT_UNAUTH_RPM
   value: {{ . | quote }}
 {{- end }}
-{{- with .Values.gateway.spendRetentionDays }}
+{{- /* Not `with`: 0 means keep everything, and `with` would drop it. */}}
+{{- if not (or (kindIs "invalid" .Values.gateway.spendRetentionDays) (eq (toString .Values.gateway.spendRetentionDays) "")) }}
 - name: ANYRAY_SPEND_RETENTION_DAYS
-  value: {{ . | quote }}
+  value: {{ .Values.gateway.spendRetentionDays | quote }}
 {{- end }}
 {{- include "anyray.gatewayLimitsEnv" . }}
 {{- with .Values.gateway.maxBodyBytes }}

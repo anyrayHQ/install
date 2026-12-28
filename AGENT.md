@@ -32,7 +32,11 @@ token or provider API keys.
 - The local verifier passed gateway and admin health checks.
 - Billing received a heartbeat from the newly issued deployment credential.
 
-If the link expires or reports `error`, create a fresh install link for the same
+If the link reports `error` with `verification_failed`, fix what the verifier
+reported and rerun `./scripts/verify-deploy.sh` with the same link. A fresh link
+replaces the deployment credential, so setup would have to run again.
+
+For any other error, or an expired link, create a fresh install link for the same
 deployment in the portal and paste the new prompt.
 
 ## Safety rules

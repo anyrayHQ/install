@@ -319,7 +319,7 @@ with section('the deployment token is never typed'):
     token = PARAMS.get('DeploymentTokenSecretId', {})
     pattern = token.get('AllowedPattern', '$^')
     check('the parameter takes the Marketplace secret by ARN or name',
-          re.fullmatch(pattern, TOKEN_ARN) and re.fullmatch(pattern, 'marketplace-deployment-synthetic'), pattern)
+          re.fullmatch(pattern, TOKEN_ARN) and re.fullmatch(pattern, 'marketplace-deployment-synthetic'))
     check('it refuses a token value', not re.fullmatch(pattern, 'adt_synthetic'))
     check('a home without it stops with a reason',
           any('Marketplace' in m for m in broken_rules(DOC, dict(HOME, DeploymentTokenSecretId=''))))
@@ -338,10 +338,10 @@ with section('the deployment token is never typed'):
     home = Stack(DOC, HOME)
     _, sec = env_of(home, 'GatewayTask', 'gateway')
     check('the gateway reads the token from a secret this stack owns',
-          sec['ANYRAY_DEPLOYMENT_TOKEN'] == {'Ref': 'DeploymentTokenSecret'}, sec.get('ANYRAY_DEPLOYMENT_TOKEN'))
+          sec['ANYRAY_DEPLOYMENT_TOKEN'] == {'Ref': 'DeploymentTokenSecret'})
     copied = home.resources['DeploymentTokenSecret']['Properties'].get('SecretString')
     check('which CloudFormation fills from the Marketplace secret, so its later deletion stops no task',
-          copied == {'Fn::Sub': '{{resolve:secretsmanager:${DeploymentTokenSecretId}:SecretString}}'}, copied)
+          copied == {'Fn::Sub': '{{resolve:secretsmanager:${DeploymentTokenSecretId}:SecretString}}'})
     reads = [s for s in statements(home, 'ExecutionRole') if s['Action'] == 'secretsmanager:GetSecretValue']
     check('the execution role reads only the stack\'s own secrets',
           len(reads) == 1 and {'Ref': 'DeploymentTokenSecret'} in reads[0]['Resource']

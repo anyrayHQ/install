@@ -416,6 +416,31 @@ jobs:
             exit 1
           fi
 
+  cloudformation-marketplace:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install pinned tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet -r aws/marketplace/requirements.txt
+      - name: Marketplace template contract
+        run: '"$RUNNER_TEMP/venv/bin/python" ci/test-marketplace-template.py'
+      # A placeholder seller: this job checks the template and publishes nothing.
+      - name: Build and cfn-lint the Marketplace template
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" aws/marketplace/build_template.py \
+            --registry 709825985650.dkr.ecr.us-east-1.amazonaws.com/example-seller \
+            --tag v0.0.0 --out "$RUNNER_TEMP/marketplace.yaml"
+          "$RUNNER_TEMP/venv/bin/cfn-lint" --regions us-east-1 il-central-1 me-central-1 me-south-1 \
+            ca-west-1 mx-central-1 ap-south-2 ap-southeast-4 ap-southeast-5 \
+            ap-southeast-6 ap-southeast-7 ap-east-2 eu-central-2 eu-south-2 \
+            af-south-1 -- "$RUNNER_TEMP/marketplace.yaml"
+
   cloudformation:
     runs-on: ubuntu-latest
     steps:

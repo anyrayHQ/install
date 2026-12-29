@@ -1,0 +1,62 @@
+name: Marketplace Helm chart
+
+# Builds the AWS Marketplace variant of the chart with placeholder image names and checks it. Publishes nothing.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'helm/**'
+      - 'tests/helm-marketplace*.test.mjs'
+      - '.github/workflows/helm-marketplace.yml'
+  pull_request:
+    paths:
+      - 'helm/**'
+      - 'tests/helm-marketplace*.test.mjs'
+      - '.github/workflows/helm-marketplace.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  variant:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Helm 3
+        env:
+          HELM_VERSION: v3.22.2
+          HELM_SHA256: ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd
+        run: |
+          set -euo pipefail
+          archive="helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://get.helm.sh/$archive"
+          echo "$HELM_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/helm3"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/helm3" --strip-components 1 linux-amd64/helm
+          echo "$RUNNER_TEMP/helm3" >> "$GITHUB_PATH"
+
+      - name: Build the variant
+        run: |
+          set -euo pipefail
+          tag="$(sed -nE 's/^appVersion:[[:space:]]*"?([^"]+)"?/\1/p' helm/Chart.yaml)"
+          version="$(sed -nE 's/^version:[[:space:]]*([0-9.]+)/\1/p' helm/Chart.yaml)"
+          node helm/marketplace/build-chart.mjs --out "$RUNNER_TEMP/anyray" \
+            --registry 709825985650.dkr.ecr.us-east-1.amazonaws.com \
+            --gateway-repository example-seller/gateway \
+            --optimizer-repository example-seller/optimizer \
+            --proxy-repository example-seller/proxy \
+            --image-tag "$tag" --chart-version "$version"
+
+      - name: Lint and template with default values
+        run: |
+          set -euo pipefail
+          helm version --short
+          helm lint "$RUNNER_TEMP/anyray"
+          helm template anyray "$RUNNER_TEMP/anyray" > /dev/null
+
+      - name: Variant rules
+        run: node --test tests/helm-marketplace.test.mjs

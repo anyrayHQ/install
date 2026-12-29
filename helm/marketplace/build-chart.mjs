@@ -288,7 +288,7 @@ const COMMENTS = {
   'proxy.service': 'Type, node port and allowed source ranges of the console Service.',
   'proxy.extraEnv': 'Same shape as gateway.extraEnv.',
   postgres: 'The PostgreSQL database, which you run outside this chart, for example on Amazon RDS.',
-  'postgres.external.databaseUrlSecretKeyRef': 'An existing Secret and the key in it that holds the connection URL.',
+  'postgres.external.databaseUrlSecretKeyRef': 'An existing Secret and the key in it that holds the connection URL.\nAmazon RDS requires TLS: end the URL with ?sslmode=verify-full.',
   'postgres.external.maxConnections': 'The connection limit of the database. A render that could exceed it is refused.',
   optimizerRequestSigning: 'The gateway signs optimizer requests; keys ANYRAY_OPTIMIZER_SIGNING_KEY and\nANYRAY_OPTIMIZER_VERIFY_KEY in secretName. Turn on enforce only after enabled has rolled out.',
   networkPolicy: 'Lets only gateway pods reach the optimizer.',

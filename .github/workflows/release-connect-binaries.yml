@@ -491,7 +491,7 @@ jobs:
           # ("standalone binary trusts the machine's CA store"), which checks it
           # against a real system trust store. Keep this flag and that test in step.
           build() {
-            bun build --compile --minify --compile-exec-argv="--use-system-ca" \
+            bun build --compile --minify --bytecode --format=esm --compile-exec-argv="--use-system-ca" \
               --target="$1" package/dist/index.js --outfile "out/$2"
           }
           build bun-darwin-arm64  anyray-connect-darwin-arm64

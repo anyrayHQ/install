@@ -38,6 +38,10 @@ const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isD
 
 const DROPPED = ['README.md', 'check-chart-drift.sh', 'files/autoupdate-pin.mjs', 'templates/NOTES.txt', 'templates/autoUpdate.yaml', 'templates/postgres.yaml'];
 
+const TEMPLATES = ['_capacity.tpl', '_gatewayEnv.tpl', '_helpers.tpl', 'autoscaling.yaml', 'gateway.yaml', 'gatewayInternal.yaml', 'httproute.yaml', 'inference.yaml', 'ingress.yaml',
+  'networkPolicy.yaml', 'optimizer.yaml', 'podDisruptionBudget.yaml', 'priorityClass.yaml', 'proxy.yaml', 'serviceAccount.yaml', 'topologyValidation.yaml'];
+const CARRIED = ['Chart.yaml', 'values.yaml', 'files/edgeRoutes.json', ...TEMPLATES.map(f => `templates/${f}`)];
+
 const readSource = source => {
   const found = walk(source).map(f => relative(source, f).split('\\').join('/'))
     .filter(f => !f.startsWith('marketplace/') && f !== '.helmignore' && !/(^|\/)\.DS_Store$|\.orig$|\.swp$/.test(f))
@@ -45,7 +49,7 @@ const readSource = source => {
   for (const file of DROPPED) check(found.includes(file), `expected ${file} in the chart`);
   const kept = found.filter(f => !DROPPED.includes(f));
   for (const file of kept) {
-    check(['Chart.yaml', 'values.yaml', 'files/edgeRoutes.json'].includes(file) || /^templates\/[^/]+\.(yaml|tpl)$/.test(file), `${file} is new to the chart: say in build-chart.mjs whether the variant carries it`);
+    check(CARRIED.includes(file), `${file} is new to the chart: say in build-chart.mjs whether the variant carries it`);
   }
   return new Map(kept.map(f => [f, readFileSync(join(source, f), 'utf8')]));
 };

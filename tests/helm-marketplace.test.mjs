@@ -400,6 +400,9 @@ test('an addition to the standard chart that the variant cannot carry stops the 
   const extra = sourceCopy();
   writeFileSync(join(extra, 'files', 'new.json'), '{}');
   stops(extra, /files\/new\.json is new/);
+  const template = sourceCopy();
+  writeFileSync(join(template, 'templates', 'extra.yaml'), 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: extra\n');
+  stops(template, /templates\/extra\.yaml is new/);
   for (const [file, from, to, message] of [
     ['values.yaml', '\nsecretName:', '\nnewThing: 1\nsecretName:', /newThing is new/],
     ['values.yaml', '\ngateway:\n', '\ngateway:\n  providerApiKey: ""\n', /gateway\.providerApiKey looks like it holds a secret/],

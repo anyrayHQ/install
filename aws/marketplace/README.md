@@ -29,3 +29,5 @@ The short policy uses verb wildcards, so it grants more than the full list.
 
 The seller's Quick Launch deployment parameter must be named `DeploymentTokenSecretId`,
 and its secret string must be the deployment token alone.
+The stack copies the token into its own secret at launch, so deleting the Marketplace secret later stops nothing.
+CloudFormation does not copy a changed token again; after a rotation, update the stack's own secret.

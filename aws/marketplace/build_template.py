@@ -305,37 +305,6 @@ def filled(parameter, message):
     return {'Assert': {'Fn::Not': [{'Fn::Equals': [ref(parameter), '']}]}, 'AssertDescription': message}
 
 
-TOKEN_FUNCTION = '''import json, traceback, urllib.request, boto3
-sm = boto3.client('secretsmanager')
-
-def send(event, context, status, data=None, reason=None):
-    body = json.dumps({
-        'Status': status,
-        'Reason': reason or ('See CloudWatch log stream ' + context.log_stream_name),
-        'PhysicalResourceId': 'deployment-token',
-        'StackId': event['StackId'], 'RequestId': event['RequestId'],
-        'LogicalResourceId': event['LogicalResourceId'],
-        'Data': data or {},
-    }).encode()
-    req = urllib.request.Request(event['ResponseURL'], data=body, method='PUT',
-        headers={'content-type': '', 'content-length': str(len(body))})
-    urllib.request.urlopen(req)
-
-def handler(event, context):
-    # Looks the secret up by name or ARN and never reads its value.
-    if event['RequestType'] == 'Delete':
-        return send(event, context, 'SUCCESS')
-    try:
-        found = sm.describe_secret(SecretId=event['ResourceProperties']['SecretId'])
-        if found.get('DeletedDate'):
-            raise Exception('the secret is scheduled for deletion')
-        return send(event, context, 'SUCCESS', {'Arn': found['ARN']})
-    except Exception as e:
-        print(traceback.format_exc())
-        return send(event, context, 'FAILED', None, 'Deployment token secret: %s' % e)
-'''
-
-
 def use_marketplace_token(doc):
     del doc['Parameters']['DeploymentToken']
     doc['Parameters']['DeploymentTokenSecretId'] = {
@@ -349,38 +318,9 @@ def use_marketplace_token(doc):
         'Assertions': [filled('DeploymentTokenSecretId',
                               'DeploymentTokenSecretId is empty. Launch from your AWS Marketplace '
                               'subscription, which creates the secret and fills this in.')]}
-    del doc['Resources']['DeploymentTokenSecret']
-    resolved = att('DeploymentToken', 'Arn')
-    _, secrets = gateway_lists(doc, 'Secrets')
-    swap(env_entry_from(secrets, 'ANYRAY_DEPLOYMENT_TOKEN'), 'ValueFrom', ref('DeploymentTokenSecret'),
-         resolved, 'ANYRAY_DEPLOYMENT_TOKEN')
-    read = list(statements(properties(doc, 'ExecutionRole')['Policies']))
-    expect(len(read) == 1, 'the execution role has more than one statement')
-    swap_item(read[0]['Resource'], when('IsHome', ref('DeploymentTokenSecret'), ref('RegionTokenSecret')),
-              when('IsHome', resolved, ref('RegionTokenSecret')), 'the execution role secrets')
-
-    function_log(doc, 'TokenFn', 'token', 'IsHome')
-    doc['Resources']['TokenFnRole'] = {
-        'Type': 'AWS::IAM::Role', 'Condition': 'IsHome',
-        'Properties': {
-            'AssumeRolePolicyDocument': assumed_by('lambda.amazonaws.com'),
-            'Policies': [logs_policy('TokenFn'), policy('find-deployment-secret', [{
-                'Effect': 'Allow', 'Action': 'secretsmanager:DescribeSecret',
-                'Resource': sub('arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}'
-                                ':secret:marketplace-deployment*')}])]}}
-    doc['Resources']['TokenFn'] = {
-        'Type': 'AWS::Lambda::Function', 'Condition': 'IsHome',
-        'Properties': {'Runtime': 'python3.12', 'Handler': 'index.handler', 'Timeout': 60,
-                       'Role': att('TokenFnRole', 'Arn'), 'LoggingConfig': {'LogGroup': ref('TokenFnLogGroup')},
-                       'Code': {'ZipFile': TOKEN_FUNCTION}}}
-    doc['Resources']['DeploymentToken'] = {
-        'Type': 'Custom::AnyrayDeploymentToken', 'Condition': 'IsHome',
-        'Properties': {'ServiceToken': att('TokenFn', 'Arn'), 'SecretId': ref('DeploymentTokenSecretId')}}
-
-
-def env_entry_from(entries, name):
-    """A secrets list may hold Fn::If entries, which carry no Name of their own."""
-    return env_entry([e for e in entries if 'Name' in e], name, 'the gateway secrets')
+    # A copy: AWS Marketplace may delete its own secret, and a task that starts later still needs the token.
+    swap(properties(doc, 'DeploymentTokenSecret'), 'SecretString', ref('DeploymentToken'),
+         sub('{{resolve:secretsmanager:${DeploymentTokenSecretId}:SecretString}}'), 'DeploymentTokenSecret')
 
 
 def offer_new_network(doc):
@@ -556,11 +496,6 @@ def split_task_roles(doc):
         swap(properties(doc, task), 'TaskRoleArn', att('TaskRole', 'Arn'), att(name, 'Arn'), task)
     proxy = properties(doc, 'ProxyTask')
     expect(proxy.pop('TaskRoleArn', None) == att('TaskRole', 'Arn'), 'ProxyTask task role changed')
-
-
-def assumed_by(service):
-    return {'Version': '2012-10-17', 'Statement': [
-        {'Effect': 'Allow', 'Principal': {'Service': service}, 'Action': 'sts:AssumeRole'}]}
 
 
 def policy(name, rows):
@@ -802,8 +737,6 @@ WILDCARD_REASONS = {
     ('SecretFnRole', 'ecs:ListServices'): _NO_SCOPE + " Limited to this stack's cluster by condition.",
     ('SecretFnRole', 'ecs:DescribeServices'): "Services of this stack's cluster only; their names are generated.",
     ('SecretFnRole', 'ecs:UpdateService'): "Services of this stack's cluster only; their names are generated.",
-    ('TokenFnRole', 'secretsmanager:DescribeSecret'):
-        'Only secrets AWS Marketplace creates, whose names are not known in advance. Returns no value.',
     ('ExecutionRole', 'secretsmanager:GetSecretValue'): _SECRETS,
     ('ExecutionRole', 'ecr:GetAuthorizationToken'): _NO_SCOPE,
     ('GatewayTaskRole', 'bedrock:InvokeModel'): _MODELS,

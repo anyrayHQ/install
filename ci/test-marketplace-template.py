@@ -324,7 +324,6 @@ with section('the deployment token is never typed'):
     check('a home without it stops with a reason',
           any('Marketplace' in m for m in broken_rules(DOC, dict(HOME, DeploymentTokenSecretId=''))))
     check('only the region token is a hidden input', [n for n, p in PARAMS.items() if p.get('NoEcho')] == ['RegionToken'])
-    check('the stack creates no secret holding the token', 'DeploymentTokenSecret' not in RES)
     for label, mutate in (
         ('a token parameter', lambda d: d['Parameters'].update(DeploymentToken={'Type': 'String', 'NoEcho': True})),
         ('a parameter shaped for a token', lambda d: d['Parameters'].update(
@@ -338,15 +337,18 @@ with section('the deployment token is never typed'):
 
     home = Stack(DOC, HOME)
     _, sec = env_of(home, 'GatewayTask', 'gateway')
-    check('the gateway reads the token from the resolved secret',
-          sec['ANYRAY_DEPLOYMENT_TOKEN'] == {'Fn::GetAtt': ['DeploymentToken', 'Arn']}, sec.get('ANYRAY_DEPLOYMENT_TOKEN'))
-    readable = home.resources['ExecutionRole']['Properties']['Policies']
-    reads = [s for p in readable for s in p['PolicyDocument']['Statement'] if s['Action'] == 'secretsmanager:GetSecretValue']
-    check('the execution role reads that secret and the stack\'s own',
-          len(reads) == 1 and {'Fn::GetAtt': ['DeploymentToken', 'Arn']} in reads[0]['Resource']
-          and len(reads[0]['Resource']) == 2, reads)
+    check('the gateway reads the token from a secret this stack owns',
+          sec['ANYRAY_DEPLOYMENT_TOKEN'] == {'Ref': 'DeploymentTokenSecret'}, sec.get('ANYRAY_DEPLOYMENT_TOKEN'))
+    copied = home.resources['DeploymentTokenSecret']['Properties'].get('SecretString')
+    check('which CloudFormation fills from the Marketplace secret, so its later deletion stops no task',
+          copied == {'Fn::Sub': '{{resolve:secretsmanager:${DeploymentTokenSecretId}:SecretString}}'}, copied)
+    reads = [s for s in statements(home, 'ExecutionRole') if s['Action'] == 'secretsmanager:GetSecretValue']
+    check('the execution role reads only the stack\'s own secrets',
+          len(reads) == 1 and {'Ref': 'DeploymentTokenSecret'} in reads[0]['Resource']
+          and len(reads[0]['Resource']) == 2 and 'marketplace-deployment' not in json.dumps(home.resources['ExecutionRole']),
+          reads)
     region = Stack(DOC, REGION)
-    check('a region resolves no token', not ({'DeploymentToken', 'TokenFn', 'TokenFnRole', 'TokenFnLogGroup'} & set(region.resources)))
+    check('a region resolves no token', 'DeploymentTokenSecret' not in region.resources)
 
 with section('no dangling reference in any combination'):
     PSEUDO = {'AWS::Region', 'AWS::StackName', 'AWS::AccountId', 'AWS::Partition', 'AWS::NoValue', 'AWS::URLSuffix'}
@@ -505,7 +507,7 @@ with section('least privilege'):
     check('image pulls are limited to the three repositories', sorted(pulls[0]['Resource']) == [
         'arn:aws:ecr:us-east-1:709825985650:repository/example-seller/' + s for s in ('gateway', 'optimizer', 'proxy')],
         pulls)
-    for role in ('NetFnRole', 'SecretFnRole', 'TokenFnRole'):
+    for role in ('NetFnRole', 'SecretFnRole'):
         stack = old if role == 'NetFnRole' else home
         logs = [s for s in statements(stack, role) if 'logs:PutLogEvents' in actions([s])]
         fn = role[:-len('Role')]
@@ -575,19 +577,6 @@ with section('an edit to the standard template cannot pass silently'):
 with section('inline Lambdas'):
 
 
-    class Sm:
-        secrets = {}
-
-        def describe_secret(self, SecretId):
-            for arn, extra in self.secrets.items():
-                if SecretId in (arn, arn.split(':')[-1].rsplit('-', 1)[0]):
-                    return dict({'ARN': arn}, **extra)
-            raise Exception('ResourceNotFoundException: Secrets Manager cannot find the secret')
-
-        def get_secret_value(self, **kw):
-            raise AssertionError('the token was read')
-
-
     class Ec2:
         calls = []
 
@@ -599,7 +588,7 @@ with section('inline Lambdas'):
 
 
     boto3 = types.ModuleType('boto3')
-    boto3.client = lambda svc, *a, **k: Sm() if svc == 'secretsmanager' else Ec2()
+    boto3.client = lambda *a, **k: Ec2()
     sys.modules['boto3'] = boto3
 
 
@@ -611,22 +600,6 @@ with section('inline Lambdas'):
             status=status, data=data, reason=rest[-1] if rest else None)
         return ns, sent
 
-
-    ns, sent = load_lambda('TokenFn')
-    name = 'marketplace-deployment-synthetic'
-    Sm.secrets = {TOKEN_ARN: {}}
-    for given in (TOKEN_ARN, name):
-        ns['handler']({'RequestType': 'Create', 'ResourceProperties': {'SecretId': given}}, None)
-        check('resolves %s to the full ARN' % ('an ARN' if given == TOKEN_ARN else 'a name'),
-              sent['status'] == 'SUCCESS' and sent['data'] == {'Arn': TOKEN_ARN}, sent)
-    ns['handler']({'RequestType': 'Create', 'ResourceProperties': {'SecretId': 'marketplace-deployment-missing'}}, None)
-    check('a missing secret fails the launch with a reason', sent['status'] == 'FAILED' and 'cannot find' in sent['reason'], sent)
-    Sm.secrets = {TOKEN_ARN: {'DeletedDate': 1}}
-    ns['handler']({'RequestType': 'Update', 'ResourceProperties': {'SecretId': TOKEN_ARN}}, None)
-    check('a secret scheduled for deletion fails with a reason',
-          sent['status'] == 'FAILED' and 'deletion' in sent['reason'], sent)
-    ns['handler']({'RequestType': 'Delete', 'ResourceProperties': {'SecretId': 'gone'}}, None)
-    check('stack deletion never blocks on it', sent['status'] == 'SUCCESS', sent)
 
     ns, sent = load_lambda('NetFn')
     ns['handler']({'RequestType': 'Create', 'ResourceProperties': {'VpcId': '', 'SubnetA': '', 'SubnetB': ''}}, None)

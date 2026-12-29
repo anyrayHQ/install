@@ -1,0 +1,169 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "noSecurityContext": { "const": "removed: every container runs as a fixed non-root user" },
+    "keyRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "key"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "key": { "type": "string", "minLength": 1 },
+        "optional": { "type": "boolean" }
+      }
+    },
+    "extraEnv": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "valueFrom"],
+        "properties": {
+          "name": { "type": "string", "not": { "enum": ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"] } },
+          "valueFrom": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "maxProperties": 1,
+            "properties": {
+              "secretKeyRef": { "$ref": "#/definitions/keyRef" },
+              "configMapKeyRef": { "$ref": "#/definitions/keyRef" },
+              "fieldRef": { "type": "object" },
+              "resourceFieldRef": { "type": "object" }
+            }
+          }
+        }
+      }
+    },
+    "url": { "type": "string", "pattern": "^[^@]*$" },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["registry", "repository", "tag"],
+      "properties": {
+        "registry": { "type": "string", "pattern": "^[^/@]+$" },
+        "repository": { "type": "string", "pattern": "^[a-z0-9._/-]+$" },
+        "tag": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$" }
+      }
+    }
+  },
+  "properties": {
+    "global": {
+      "type": "object",
+      "properties": { "imageRegistry": { "const": "removed: set images.<component>.registry" } }
+    },
+    "autoUpdate": { "const": "removed: versions change only through helm upgrade" },
+    "podSecurityContext": { "$ref": "#/definitions/noSecurityContext" },
+    "containerSecurityContext": { "$ref": "#/definitions/noSecurityContext" },
+    "topology": { "enum": ["single", "split", "region"] },
+    "inference": { "type": "object" },
+    "host": { "type": "string" },
+    "clusterDomain": { "type": "string" },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tag": { "const": "removed: set images.<component>.tag" },
+        "pullPolicy": { "enum": ["IfNotPresent", "Always", "Never"] },
+        "pullSecrets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": { "name": { "type": "string", "minLength": 1 } }
+          }
+        }
+      }
+    },
+    "images": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gateway", "optimizer", "proxy"],
+      "properties": {
+        "gateway": { "$ref": "#/definitions/image" },
+        "optimizer": { "$ref": "#/definitions/image" },
+        "proxy": { "$ref": "#/definitions/image" }
+      }
+    },
+    "secretName": { "type": "string", "minLength": 1 },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": { "type": "boolean" },
+        "name": { "type": "string" },
+        "annotations": { "type": "object" },
+        "automountServiceAccountToken": { "type": ["boolean", "null"] }
+      }
+    },
+    "podAnnotations": { "type": "object" },
+    "podLabels": { "type": "object" },
+    "nodeSelector": { "type": "object" },
+    "affinity": { "type": "object" },
+    "tolerations": { "type": "array" },
+    "topologySpreadConstraints": { "type": "array" },
+    "priorityClassName": { "type": "string" },
+    "priorityClasses": { "type": "object" },
+    "preStopDrainSeconds": {},
+    "terminationGracePeriodSeconds": {},
+    "minReadySeconds": {},
+    "revisionHistoryLimit": {},
+    "progressDeadlineSeconds": {},
+    "livenessProbe": { "type": "object" },
+    "startupProbe": { "type": "object" },
+    "podDisruptionBudget": { "type": "object" },
+    "gateway": {
+      "type": "object",
+      "properties": {
+        "extraEnv": { "$ref": "#/definitions/extraEnv" },
+        "upstreamUrl": { "$ref": "#/definitions/url" },
+        "publicUrl": { "$ref": "#/definitions/url" },
+        "consolePublicUrl": { "$ref": "#/definitions/url" },
+        "podSecurityContext": { "$ref": "#/definitions/noSecurityContext" },
+        "containerSecurityContext": { "$ref": "#/definitions/noSecurityContext" }
+      }
+    },
+    "optimizer": {
+      "type": "object",
+      "properties": {
+        "extraEnv": { "$ref": "#/definitions/extraEnv" },
+        "podSecurityContext": { "$ref": "#/definitions/noSecurityContext" },
+        "containerSecurityContext": { "$ref": "#/definitions/noSecurityContext" }
+      }
+    },
+    "proxy": {
+      "type": "object",
+      "properties": {
+        "extraEnv": { "$ref": "#/definitions/extraEnv" },
+        "nonRoot": { "$ref": "#/definitions/noSecurityContext" },
+        "podSecurityContext": { "$ref": "#/definitions/noSecurityContext" },
+        "containerSecurityContext": { "$ref": "#/definitions/noSecurityContext" }
+      }
+    },
+    "postgres": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["external"],
+      "properties": {
+        "enabled": { "const": "removed: this chart ships no database" },
+        "external": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["databaseUrlSecretKeyRef"],
+          "properties": {
+            "databaseUrl": { "const": "removed: put the URL in a Secret and set databaseUrlSecretKeyRef" },
+            "databaseUrlSecretKeyRef": { "$ref": "#/definitions/keyRef" },
+            "maxConnections": { "type": ["integer", "null"] }
+          }
+        }
+      }
+    },
+    "optimizerRequestSigning": { "type": "object" },
+    "networkPolicy": { "type": "object" },
+    "ingress": { "type": "object" },
+    "httpRoute": { "type": "object" }
+  }
+}

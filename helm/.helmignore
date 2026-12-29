@@ -4,3 +4,6 @@
 *.swp
 .git/
 .github/
+
+# The Marketplace chart generator.
+marketplace/

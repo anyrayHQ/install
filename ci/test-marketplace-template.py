@@ -431,18 +431,25 @@ with section('network modes'):
         check('HA=%s: the second zone routes through %s' % (ha, 'its own NAT' if ha == 'true' else 'the first'),
               routes == {'Ref': 'NatB' if ha == 'true' else 'NatA'}, routes)
     new, old = Stack(DOC, HOME), Stack(DOC, dict(HOME, **EXISTING))
-    check('two zones for each subnet pair',
-          new.resources['PrivateSubnetA']['Properties']['AvailabilityZone'] == {'Fn::Select': [0, {'Fn::GetAZs': ''}]}
-          and new.resources['PrivateSubnetB']['Properties']['AvailabilityZone'] == {'Fn::Select': [1, {'Fn::GetAZs': ''}]})
+    check('each pair of subnets uses the two looked-up zones',
+          all(new.resources[kind + 'Subnet' + z]['Properties']['AvailabilityZone'] == {'Fn::GetAtt': ['Zones', 'Zone' + z]}
+              for kind in ('Public', 'Private') for z in 'AB'))
+    check('no zone comes from Fn::GetAZs, which lists only zones with a default subnet',
+          'Fn::GetAZs' not in json.dumps(DOC))
     check('the VPC range is a parameter and subnets are carved from it',
           new.resources['Vpc']['Properties']['CidrBlock'] == {'Ref': 'VpcCidr'}
           and all('VpcCidr' in json.dumps(r['Properties']['CidrBlock'])
                   for r in new.of_type('AWS::EC2::Subnet').values()))
-    check('new creates no lookup function, existing no VPC',
-          not ({'Net', 'NetFn', 'NetFnRole'} & set(new.resources))
-          and {'Net', 'NetFn', 'NetFnRole'} <= set(old.resources)
+    check('new looks up zones, existing checks the given ids and creates no VPC',
+          'Zones' in new.resources and 'Net' not in new.resources
+          and 'Net' in old.resources and 'Zones' not in old.resources
+          and all({'NetFn', 'NetFnRole', 'NetFnLogGroup'} <= set(x.resources) for x in (new, old))
           and not old.of_type('AWS::EC2::VPC') and not old.of_type('AWS::EC2::NatGateway')
           and not old.of_type('AWS::EC2::Subnet'))
+    for stack, mode, wanted in ((new, 'new', {'ec2:DescribeAvailabilityZones'}),
+                                (old, 'existing', {'ec2:DescribeSubnets', 'ec2:DescribeRouteTables'})):
+        got = {a for a in actions(statements(stack, 'NetFnRole')) if a.startswith('ec2:')}
+        check('the lookup role reads only what %s mode needs' % mode, got == wanted, got)
     for name, r in new.resources.items():
         vpc = r.get('Properties', {}).get('VpcId', r.get('Properties', {}).get('Vpc'))
         if vpc is not None:
@@ -568,6 +575,8 @@ with section('an edit to the standard template cannot pass silently'):
         ('a new secret function permission', lambda d: d['Resources']['SecretFnRole']['Properties']['Policies'][0]
             ['PolicyDocument']['Statement'].append({'Effect': 'Allow', 'Action': 's3:GetObject', 'Resource': '*'})),
         ('a changed listener', lambda d: d['Resources']['GatewayListener']['Properties'].pop('Certificates')),
+        ('a renamed lookup handler', lambda d: d['Resources']['NetFn']['Properties']['Code'].update(
+            ZipFile=d['Resources']['NetFn']['Properties']['Code']['ZipFile'].replace('def handler(', 'def main('))),
         ('a renamed default-network branch', lambda d: d['Resources']['NetFn']['Properties']['Code'].update(
             ZipFile=d['Resources']['NetFn']['Properties']['Code']['ZipFile'].replace('if not given:', 'if given == []:'))),
         ('a default model from another provider', lambda d: d['Parameters']['DefaultModel'].update(Default='openai/gpt-5')),
@@ -597,7 +606,7 @@ with section('inline Lambdas'):
         exec(compile(RES[name]['Properties']['Code']['ZipFile'], name, 'exec'), ns)
         sent = {}
         ns['send'] = lambda event, context, status, data=None, *rest: sent.update(
-            status=status, data=data, reason=rest[-1] if rest else None)
+            status=status, data=data, reason=rest[-1] if rest else None, id=event.get('PhysicalResourceId'))
         return ns, sent
 
 
@@ -605,6 +614,50 @@ with section('inline Lambdas'):
     ns['handler']({'RequestType': 'Create', 'ResourceProperties': {'VpcId': '', 'SubnetA': '', 'SubnetB': ''}}, None)
     check('the lookup no longer falls back to the default VPC',
           sent['status'] == 'FAILED' and not Ec2.calls, (sent, Ec2.calls))
+
+
+    class Zones:
+        def __init__(self, *zones):
+            self.zones, self.calls = zones, 0
+
+        def describe_availability_zones(self, Filters):
+            self.calls += 1
+            wanted = {f['Name']: f['Values'] for f in Filters}
+            return {'AvailabilityZones': [
+                {'ZoneName': name, 'ZoneId': zone_id} for name, zone_id, kind, state in self.zones
+                if kind in wanted.get('zone-type', [kind]) and state in wanted.get('state', [state])]}
+
+
+    def zone(name, zone_id='x-az9', kind='availability-zone', state='available'):
+        return name, zone_id, kind, state
+
+
+    def look_up(region, zones, request='Create', **event):
+        ns, sent = load_lambda('NetFn')
+        ns['ec2'] = fake = Zones(*zones)
+        os.environ['AWS_REGION'] = region
+        ns['handler'](dict(event, RequestType=request, ResourceProperties={'Lookup': 'zones'}), None)
+        return sent, fake
+
+
+    sent, _ = look_up('us-east-1', [zone('us-east-1c'), zone('us-east-1-bos-1a', kind='local-zone'),
+                                    zone('us-east-1a', state='impaired'), zone('us-east-1d'), zone('us-east-1b')])
+    check('it picks the first two available standard zones by name',
+          sent['status'] == 'SUCCESS' and sent['data'] == {'ZoneA': 'us-east-1b', 'ZoneB': 'us-east-1c'}, sent)
+    kept = sent.get('id')
+    sent, _ = look_up('ap-northeast-1', [zone('ap-northeast-1a', 'apne1-az3'), zone('ap-northeast-1c', 'apne1-az1'),
+                                         zone('ap-northeast-1d', 'apne1-az2')])
+    check('it skips a zone Fargate does not run in',
+          sent['data'] == {'ZoneA': 'ap-northeast-1c', 'ZoneB': 'ap-northeast-1d'}, sent)
+    sent, fake = look_up('us-east-1', [zone('us-east-1a'), zone('us-east-1d')], 'Update', PhysicalResourceId=kept)
+    check('a stack update keeps the zones the subnets are in',
+          sent['data'] == {'ZoneA': 'us-east-1b', 'ZoneB': 'us-east-1c'} and sent['id'] == kept and not fake.calls,
+          (sent, fake.calls))
+    sent, _ = look_up('us-east-1', [zone('us-east-1a')])
+    check('one zone stops the launch with a reason',
+          sent['status'] == 'FAILED' and 'two' in str(sent.get('reason')), sent)
+    sent, fake = look_up('us-east-1', [], 'Delete')
+    check('deleting the lookup calls nothing', sent['status'] == 'SUCCESS' and not fake.calls, sent)
 
 with section('the permission inventory'):
     inv = inventory.build(DOC)

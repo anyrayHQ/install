@@ -344,7 +344,7 @@ def offer_new_network(doc):
                         'AssertDescription': 'Leave VpcId, SubnetA and SubnetB empty, or set NetworkMode=existing.'}
                        for i in ids]}
 
-    validate_existing_only(doc)
+    adapt_lookup(doc)
 
     old_vpc = att('Net', 'VpcId')
     vpc = when('NewNetwork', ref('Vpc'), old_vpc)
@@ -373,11 +373,36 @@ def offer_new_network(doc):
     doc['Resources'].update(network_resources())
 
 
-def validate_existing_only(doc):
-    """The lookup Lambda now only validates given ids; blank no longer means the default VPC."""
+# Fn::GetAZs lists only zones that still have a default subnet, so a new network asks EC2 instead.
+ZONE_LOOKUP = '''# Zone ids Fargate runs in, for the Regions where it skips some.
+FARGATE_ZONES = {'us-west-1': ('usw1-az1', 'usw1-az3'),
+                 'ap-northeast-1': ('apne1-az1', 'apne1-az2', 'apne1-az4')}
+
+def zones(event):
+    # The first answer is kept in the physical id: an update must never move the subnets.
+    kept = event.get('PhysicalResourceId', '')
+    if not kept.startswith('zones:'):
+        found = ec2.describe_availability_zones(Filters=[
+            {'Name': 'zone-type', 'Values': ['availability-zone']},
+            {'Name': 'state', 'Values': ['available']}])['AvailabilityZones']
+        usable = FARGATE_ZONES.get(os.environ['AWS_REGION'])
+        names = sorted(z['ZoneName'] for z in found if not usable or z['ZoneId'] in usable)
+        if len(names) < 2:
+            raise Exception('This Region offers this account fewer than two usable availability zones.')
+        kept = event['PhysicalResourceId'] = 'zones:' + ','.join(names[:2])
+    return dict(zip(('ZoneA', 'ZoneB'), kept[len('zones:'):].split(',')))
+
+'''
+
+
+def adapt_lookup(doc):
+    """The lookup Lambda checks given ids or picks zones; blank no longer means the default VPC."""
     for name in ('NetFnRole', 'NetFn', 'Net'):
         expect('Condition' not in doc['Resources'][name], '%s became conditional' % name)
-        doc['Resources'][name]['Condition'] = 'ExistingNetwork'
+    doc['Resources']['Net']['Condition'] = 'ExistingNetwork'
+    doc['Resources']['Zones'] = {
+        'Type': 'Custom::AnyrayZones', 'Condition': 'NewNetwork',
+        'Properties': {'ServiceToken': att('NetFn', 'Arn'), 'Lookup': 'zones'}}
     code = need(properties(doc, 'NetFn'), 'Code', 'NetFn')
     text = need(code, 'ZipFile', 'NetFn.Code')
     lookup = re.compile(r'(?ms)^    if not given:\n.*?^    else:\n')
@@ -392,9 +417,21 @@ def validate_existing_only(doc):
             ("'in it cannot reach GHCR to pull images. Use a public subnet.'",
              "'in it cannot pull images. Use a public subnet.'")):
         text = replace_once(text, old, new, 'NetFn')
+    for old, new in (
+            ('import json, urllib.request,', 'import json, os, urllib.request,'),
+            ('def handler(event, context):', ZONE_LOOKUP + 'def handler(event, context):'),
+            ("'SUCCESS', resolve(event['ResourceProperties']))",
+             "'SUCCESS', zones(event)\n"
+             "                    if event['ResourceProperties'].get('Lookup') == 'zones'\n"
+             "                    else resolve(event['ResourceProperties']))")):
+        text = replace_once(text, old, new, 'NetFn')
     code['ZipFile'] = text
     for statement in statements(properties(doc, 'NetFnRole')['Policies']):
         swap_item(statement['Action'], 'ec2:DescribeVpcs', None, 'NetFnRole')
+    role = properties(doc, 'NetFnRole')
+    expect(len(role['Policies']) == 1, 'NetFnRole has more than one policy')
+    role['Policies'] = [when('ExistingNetwork', role['Policies'][0]), when('NewNetwork', policy('list-zones', [
+        {'Effect': 'Allow', 'Action': 'ec2:DescribeAvailabilityZones', 'Resource': '*'}]))]
 
 
 def network_resources():
@@ -406,7 +443,7 @@ def network_resources():
     def subnet(index, zone):
         return made('AWS::EC2::Subnet', {
             'VpcId': ref('Vpc'),
-            'AvailabilityZone': {'Fn::Select': [zone, {'Fn::GetAZs': ''}]},
+            'AvailabilityZone': att('Zones', 'Zone' + zone),
             'CidrBlock': {'Fn::Select': [index, {'Fn::Cidr': [ref('VpcCidr'), 4, 8]}]},
             'Tags': name})
 
@@ -427,10 +464,10 @@ def network_resources():
         'InternetGateway': made('AWS::EC2::InternetGateway', {'Tags': name}),
         'InternetGatewayAttachment': made('AWS::EC2::VPCGatewayAttachment',
                                           {'VpcId': ref('Vpc'), 'InternetGatewayId': ref('InternetGateway')}),
-        'PublicSubnetA': subnet(0, 0),
-        'PublicSubnetB': subnet(1, 1),
-        'PrivateSubnetA': subnet(2, 0),
-        'PrivateSubnetB': subnet(3, 1),
+        'PublicSubnetA': subnet(0, 'A'),
+        'PublicSubnetB': subnet(1, 'B'),
+        'PrivateSubnetA': subnet(2, 'A'),
+        'PrivateSubnetB': subnet(3, 'B'),
         'PublicRouteTable': table(),
         'PublicDefaultRoute': default_route('PublicRouteTable', {'GatewayId': ref('InternetGateway')},
                                             DependsOn=['InternetGatewayAttachment']),
@@ -516,7 +553,7 @@ def function_log(doc, function, suffix, condition=None):
 
 
 def narrow_permissions(doc, images, test):
-    for function, suffix, condition in (('NetFn', 'network', 'ExistingNetwork'), ('SecretFn', 'secrets', None)):
+    for function, suffix, condition in (('NetFn', 'network', None), ('SecretFn', 'secrets', None)):
         function_log(doc, function, suffix, condition)
         body = properties(doc, function)
         expect('LoggingConfig' not in body, '%s already has a LoggingConfig' % function)
@@ -726,6 +763,7 @@ _NO_SCOPE = 'The action takes no resource scope.'
 _MODELS = 'The buyer picks the models, and cross-Region inference runs them in other Regions.'
 _AGREEMENT = _NO_SCOPE + ' Allowed only when Bedrock itself makes the call, on first use of a model.'
 WILDCARD_REASONS = {
+    ('NetFnRole', 'ec2:DescribeAvailabilityZones'): _NO_SCOPE,
     ('NetFnRole', 'ec2:DescribeSubnets'): _NO_SCOPE,
     ('NetFnRole', 'ec2:DescribeRouteTables'): _NO_SCOPE,
     ('SecretFnRole', 'secretsmanager:CreateSecret'): _SECRETS,

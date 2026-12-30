@@ -25,6 +25,12 @@ launch from `get.helm.sh` and checks against a pinned SHA-256. The listing must 
 In the buyer's own cluster the function makes itself cluster admin through an EKS access entry, writes the Secrets
 and removes the entry again. The cluster must use access entries (`API` or `API_AND_CONFIG_MAP`).
 
+## Replacing the deployment token
+
+Updating the stack with another `DeploymentTokenSecretId` copies the token and restarts the pods. A token changed
+inside the same secret is not picked up: give the parameter in its other form (ARN instead of name, or the reverse).
+In your own cluster, run the new `InstallCommand` afterwards.
+
 ## Deleting a stack
 
 - The database is kept as a final snapshot. The secrets under `<stack>/anyray/`, including the content key, are

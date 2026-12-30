@@ -162,7 +162,8 @@ def chart_values(props):
     if props['SeatExclude']:
         gateway['metering'] = {'seatExclude': props['SeatExclude']}
     # Pods read the Secret only at start, so a changed setting has to change the pod template.
-    settings = hashlib.sha256(('%s|%s' % (props['ContentMode'], props['EnableBedrock'])).encode()).hexdigest()[:16]
+    watched = '|'.join(props[k] for k in ('ContentMode', 'EnableBedrock', 'DeploymentTokenSecretId'))
+    settings = hashlib.sha256(watched.encode()).hexdigest()[:16]
     return {
         'podAnnotations': {'anyray.ai/settings': settings},
         'serviceAccount': {'create': True, 'name': 'anyray',

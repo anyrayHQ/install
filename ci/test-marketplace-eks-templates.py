@@ -510,6 +510,7 @@ RELEASE = {
     'AllowPlaintext': 'false', 'SpendRetentionDays': '', 'SeatExclude': "bot-*,o'brien",
     'GatewayPublicUrl': 'https://anyray.example.com:8787', 'ConsolePublicUrl': 'https://anyray.example.com:3000',
     'Hsts': 'true', 'ChartRef': 'oci://%s/anyray' % REGISTRY, 'ChartVersion': CHART_VERSION,
+    'DeploymentTokenSecretId': 'synthetic-token-secret',
 }
 
 
@@ -584,6 +585,10 @@ class Release(unittest.TestCase):
 
     def test_a_changed_secret_setting_restarts_the_pods(self):
         a, b = (json.loads(release(ContentMode=m)['Values'])['podAnnotations'] for m in ('encrypted', 'off'))
+        self.assertNotEqual(a, b)
+
+    def test_another_deployment_secret_restarts_the_pods(self):
+        a, b = (json.loads(release(DeploymentTokenSecretId=s)['Values'])['podAnnotations'] for s in ('one', 'two'))
         self.assertNotEqual(a, b)
 
     def test_each_caller_gets_only_what_it_uses(self):
@@ -765,6 +770,24 @@ class Templates(unittest.TestCase):
                 props.pop('VpcId', None)
                 props.pop('Tags', None)
             self.assertEqual(have, want, name)
+
+    def test_another_deployment_secret_reaches_the_cluster(self):
+        for kind, doc in self.docs.items():
+            for name in ('Release', 'Deployment'):
+                self.assertEqual(doc['Resources'][name]['Properties'].get('DeploymentTokenSecretId'),
+                                 {'Ref': 'DeploymentTokenSecretId'}, (kind, name))
+
+    def test_the_installer_may_manage_its_interfaces_inside_a_vpc(self):
+        for kind, doc in self.docs.items():
+            policy = json.dumps(doc['Resources']['DeployFnRole']['Properties']['Policies'])
+            for action in ('CreateNetworkInterface', 'DeleteNetworkInterface', 'DescribeNetworkInterfaces',
+                           'DescribeSubnets', 'AssignPrivateIpAddresses', 'UnassignPrivateIpAddresses'):
+                self.assertIn('"ec2:%s"' % action, policy, kind)
+
+    def test_auto_mode_is_allowed_to_use_the_target_groups(self):
+        for name in ('GatewayTg', 'ProxyTg'):
+            tags = self.docs[NEW]['Resources'][name]['Properties'].get('Tags', [])
+            self.assertIn({'Key': 'eks:eks-cluster-name', 'Value': {'Ref': 'Cluster'}}, tags, name)
 
     def test_every_reference_resolves(self):
         for kind, doc in self.docs.items():

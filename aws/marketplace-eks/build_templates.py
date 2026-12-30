@@ -350,7 +350,8 @@ def shared_resources(standard, kind, reference, chart_arn, chart_version, cluste
               allow(['ecr:BatchCheckLayerAvailability', 'ecr:GetDownloadUrlForLayer', 'ecr:BatchGetImage'],
                     chart_arn)]
     interfaces = allow(['ec2:CreateNetworkInterface', 'ec2:DescribeNetworkInterfaces',
-                        'ec2:DeleteNetworkInterface', 'ec2:DescribeSubnets'], '*')
+                        'ec2:DeleteNetworkInterface', 'ec2:DescribeSubnets',
+                        'ec2:AssignPrivateIpAddresses', 'ec2:UnassignPrivateIpAddresses'], '*')
     if existing:
         itself = {'eks:principalArn': sub('arn:${AWS::Partition}:iam::${AWS::AccountId}:role/anyray-eks/'
                                           '${AWS::StackName}/*')}
@@ -391,7 +392,7 @@ def shared_resources(standard, kind, reference, chart_arn, chart_version, cluste
         'Command': 'true' if existing else 'false',
         **{name: ref(name) for name in (
             'HighAvailability', 'DefaultModel', 'EnableBedrock', 'ContentMode', 'AllowPlaintext',
-            'SpendRetentionDays', 'SeatExclude', 'GatewayPublicUrl', 'ConsolePublicUrl')}})
+            'SpendRetentionDays', 'SeatExclude', 'GatewayPublicUrl', 'ConsolePublicUrl', 'DeploymentTokenSecretId')}})
     return out
 
 
@@ -402,7 +403,9 @@ def deployment(cluster_name, extra, depends=()):
         'OptimizerTokenArn': att('AppSecrets', 'OptimizerTokenArn'),
         'ContentKeyArn': att('AppSecrets', 'ContentKeyArn'), 'SaltArn': att('AppSecrets', 'SaltArn'),
         'DbUrlArn': att('DbUrlSecret', 'DbUrlArn'), 'DeploymentTokenArn': ref('DeploymentTokenSecret'),
-        'ContentMode': ref('ContentMode'), 'EnableBedrock': ref('EnableBedrock')}, **extra), depends)
+        'ContentMode': ref('ContentMode'), 'EnableBedrock': ref('EnableBedrock'),
+        # The copied secret keeps its ARN when its source changes, so the source itself has to rerun this.
+        'DeploymentTokenSecretId': ref('DeploymentTokenSecretId')}, **extra), depends)
 
 
 def shared_conditions():
@@ -549,6 +552,8 @@ def load_balancer(standard, vpc, public, private):
     for name in ('GatewayTg', 'ProxyTg'):
         out[name].pop('Condition', None)
         out[name]['Properties']['VpcId'] = vpc
+        # Auto Mode's documented requirement for a target group it did not create.
+        out[name]['Properties'].setdefault('Tags', []).append({'Key': 'eks:eks-cluster-name', 'Value': ref('Cluster')})
     for name, port, group in (('GatewayListener', 8787, 'GatewayTg'), ('ConsoleListener', 3000, 'ProxyTg')):
         out[name] = resource('AWS::ElasticLoadBalancingV2::Listener', {
             'LoadBalancerArn': ref('Alb'), 'Port': port, 'Protocol': 'HTTPS', 'SslPolicy': TLS_POLICY,
@@ -743,6 +748,8 @@ WILDCARD_REASONS = {
     ('DeployFnRole', 'ec2:DescribeNetworkInterfaces'): _INTERFACES,
     ('DeployFnRole', 'ec2:DeleteNetworkInterface'): _INTERFACES,
     ('DeployFnRole', 'ec2:DescribeSubnets'): _INTERFACES,
+    ('DeployFnRole', 'ec2:AssignPrivateIpAddresses'): _INTERFACES,
+    ('DeployFnRole', 'ec2:UnassignPrivateIpAddresses'): _INTERFACES,
     ('GatewayRole', 'bedrock:InvokeModel'): _MODELS,
     ('GatewayRole', 'bedrock:InvokeModelWithResponseStream'): _MODELS,
     ('GatewayRole', 'bedrock:CountTokens'): _MODELS,

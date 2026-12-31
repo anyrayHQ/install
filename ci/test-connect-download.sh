@@ -228,15 +228,20 @@ fi
 fail() { echo "connect-download: $*" >&2; exit 1; }
 
 # --- connect.sh -------------------------------------------------------------
+eval "$(grep '^time_left() ' "$root/connect.sh" || echo 'fail "sh limits: no time_left in connect.sh"')"
 eval "$(awk '/^download_resumable\(\) \{/,/^\}$/' "$root/connect.sh")"
 limits="$(grep -E '^(STALL_SECONDS|SUMS_SECONDS|DOWNLOAD_SECONDS)=[0-9]+$' "$root/connect.sh" || true)"
 [ "$(printf '%s\n' "$limits" | grep -c .)" = 3 ] || fail "sh limits: not all three are set in connect.sh"
 eval "$limits"
 DEADLINE=$(($(date +%s) + DOWNLOAD_SECONDS))
-# Runs its arguments and fails when they take longer than $1 seconds.
+# Runs its arguments and fails when they take longer than $1 seconds. Stopping
+# the stub then ends the transfer a hung curl is still waiting on.
 within() {
   _limit="$1"; shift; _from="$(date +%s)"; _rc=0
+  (sleep "$_limit"; kill "$server_pid") >/dev/null 2>&1 &
+  _watchdog=$!
   "$@" >/dev/null 2>&1 || _rc=$?
+  kill "$_watchdog" 2>/dev/null || true
   [ $(($(date +%s) - _from)) -le "$_limit" ] || fail "sh limits: '$*' was still waiting after ${_limit}s"
   return "$_rc"
 }
@@ -352,12 +357,27 @@ for quiet in silent quiet; do
   [ "$(sha "$dl")" = "$release_want" ] || fail "hosts ${quiet}: wrong bytes"
 done
 
+# The first host uses up the whole limit: the next one is not asked at all.
+: > requests.log
+MIRROR="$h/quiet"
+# shellcheck disable=SC2034  # read by the lifted helpers
+STALL_SECONDS=60 DOWNLOAD_SECONDS=3
+if within 10 fetch_release "$h/quiet/connect-v1.2.3 $h/g/connect-v1.2.3"; then fail "hosts limit: reported success"; fi
+[ "$(asked /quiet/connect-v1.2.3/anyray-connect-test)" = 1 ] || fail "hosts limit: the first host was not asked for the binary"
+[ "$(asked /g/)" = 0 ] || fail "hosts limit: the next host was asked after the limit"
+# A host that never sends its checksum file cannot outlast the limit either.
+MIRROR="$h/silent"
+# shellcheck disable=SC2034  # read by the lifted fetch_from
+SUMS_SECONDS=30
+if within 10 fetch_release "$h/silent/connect-v1.2.3"; then fail "hosts limit: reported success"; fi
+eval "$limits"
+
 MIRROR="$closed"
 if fetch_release "$closed/connect-v1.2.3 $closed/github" 2>/dev/null; then
   fail "hosts none: reported success with no host answering"
 fi
 unset -f curl
-echo "connect.sh release hosts: 11/11 cases OK"
+echo "connect.sh release hosts: 12/12 cases OK"
 
 # --- connect.ps1 ------------------------------------------------------------
 if ! command -v pwsh >/dev/null 2>&1; then

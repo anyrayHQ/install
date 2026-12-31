@@ -185,10 +185,11 @@ dl="${tmp}/anyray-connect"
 STALL_SECONDS=60
 SUMS_SECONDS=30
 DOWNLOAD_SECONDS=900
+time_left() { echo $((DEADLINE - $(date +%s))); }
 download_resumable() {
   _url="$1"; _out="$2"; _attempts="$3"; _try=1; _had=0
   while :; do
-    _left=$((DEADLINE - $(date +%s)))
+    _left="$(time_left)"
     if [ "$_left" -le 0 ]; then
       echo "anyray-connect: the download took too long" >&2
       return 1
@@ -221,8 +222,11 @@ download_resumable() {
 fetch_from() {
   _base="$1"; _connect="$2"; _retries="$3"
   rm -f "${tmp}/SHA256SUMS" "$dl"
-  _sums_type="$(curl -fsSL --proto '=https' --connect-timeout "$_connect" --max-time "$SUMS_SECONDS" \
-    --retry "$_retries" --retry-delay 1 \
+  _left="$(time_left)"
+  if [ "$_left" -le 0 ]; then return 1; fi
+  if [ "$_left" -lt "$SUMS_SECONDS" ]; then _sums_max="$_left"; else _sums_max="$SUMS_SECONDS"; fi
+  _sums_type="$(curl -fsSL --proto '=https' --connect-timeout "$_connect" --max-time "$_sums_max" \
+    --retry "$_retries" --retry-delay 1 --retry-max-time "$_left" \
     -w '%{content_type}' "${_base}/SHA256SUMS" -o "${tmp}/SHA256SUMS")" || return 1
   case "$_base" in
     "$MIRROR"/*)

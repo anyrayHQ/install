@@ -175,16 +175,37 @@ dl="${tmp}/anyray-connect"
 #
 # Every branch is a full if/then: under `set -e` a bare `[ x ] && cmd` that tests
 # false is a failing last command, which would exit the installer outright.
+#
+# A host can also keep the connection and send nothing, which curl waits on
+# forever; an agent host runs this before its agent starts. So: STALL_SECONDS
+# below 10 KB/s ends one transfer, a resume that then brings no new byte leaves
+# the host, SUMS_SECONDS bounds the small checksum file, and DOWNLOAD_SECONDS
+# bounds the download across every attempt and host. The stall limit is long
+# because a scanning proxy sends nothing until it has the whole file.
+STALL_SECONDS=60
+SUMS_SECONDS=30
+DOWNLOAD_SECONDS=900
+time_left() { echo $((DEADLINE - $(date +%s))); }
 download_resumable() {
-  _url="$1"; _out="$2"; _attempts="$3"; _try=1
+  _url="$1"; _out="$2"; _attempts="$3"; _try=1; _had=0
   while :; do
-    curl -fSL --proto '=https' --continue-at - "$_url" -o "$_out" && return 0
+    _left="$(time_left)"
+    if [ "$_left" -le 0 ]; then
+      echo "anyray-connect: the download took too long" >&2
+      return 1
+    fi
+    curl -fSL --proto '=https' --connect-timeout 30 --max-time "$_left" \
+      --speed-limit 10240 --speed-time "$STALL_SECONDS" \
+      --continue-at - "$_url" -o "$_out" && return 0
     _code=$?
     # 33 = the host ignored our Range header, so this partial file can never be
     # completed by resuming. Drop it; the next attempt fetches the whole thing.
     if [ "$_code" -eq 33 ]; then rm -f "$_out"; fi
     if [ "$_try" -ge "$_attempts" ]; then return 1; fi
     if [ -f "$_out" ]; then _have="$(wc -c < "$_out" | tr -d ' ')"; else _have=0; fi
+    # 28 = timed out. Nothing new arrived, so this host is not sending.
+    if [ "$_code" -eq 28 ] && [ "$_have" -le "$_had" ]; then return 1; fi
+    _had="$_have"
     echo "anyray-connect: transfer interrupted at ${_have} bytes, resuming (attempt $((_try + 1)) of ${_attempts})…" >&2
     if [ "$_try" -lt 4 ]; then sleep "$((_try * 2))"; else sleep 8; fi
     _try=$((_try + 1))
@@ -201,7 +222,11 @@ download_resumable() {
 fetch_from() {
   _base="$1"; _connect="$2"; _retries="$3"
   rm -f "${tmp}/SHA256SUMS" "$dl"
-  _sums_type="$(curl -fsSL --proto '=https' --connect-timeout "$_connect" --retry "$_retries" --retry-delay 1 \
+  _left="$(time_left)"
+  if [ "$_left" -le 0 ]; then return 1; fi
+  if [ "$_left" -lt "$SUMS_SECONDS" ]; then _sums_max="$_left"; else _sums_max="$SUMS_SECONDS"; fi
+  _sums_type="$(curl -fsSL --proto '=https' --connect-timeout "$_connect" --max-time "$_sums_max" \
+    --retry "$_retries" --retry-delay 1 --retry-max-time "$_left" \
     -w '%{content_type}' "${_base}/SHA256SUMS" -o "${tmp}/SHA256SUMS")" || return 1
   case "$_base" in
     "$MIRROR"/*)
@@ -215,6 +240,7 @@ fetch_from() {
 # Try each base in order; sets BASE to the one that answered.
 fetch_release() {
   BASE=""
+  DEADLINE=$(($(date +%s) + DOWNLOAD_SECONDS))
   for _candidate in $1; do
     case "$_candidate" in
       "$MIRROR"/*) _ct=5; _rt=1 ;;

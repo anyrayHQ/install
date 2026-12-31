@@ -13,6 +13,11 @@
 #   1. two mid-transfer drops, Range honored -> resumes, bytes verify
 #   2. server IGNORES Range                  -> restarts, never splices copies
 #   3. transfer never completes              -> fails, never a partial "success"
+# And, for connect.sh, three ways a host keeps the connection and holds the
+# installer open (an agent host runs it before the agent starts):
+#   stall    bytes stop halfway, nothing more -> stops waiting, never retries forever
+#   silent   the host never answers           -> the next host is asked
+#   drip     bytes keep coming, too slowly    -> the whole download has a limit
 # Plus, for PowerShell, a 4th: an already-complete file (range past the end,
 # HTTP 416) is accepted rather than retried to exhaustion.
 #
@@ -51,7 +56,7 @@ http_port=$((20000 + RANDOM % 20000))
 https_port=$((http_port + 1))
 
 python3 - "$http_port" "$https_port" <<'PY' &
-import hashlib, http.server, os, socketserver, ssl, sys, threading
+import hashlib, http.server, os, socketserver, ssl, sys, threading, time
 
 BODY = os.urandom(3_000_000)
 open('expected.sha', 'w').write(hashlib.sha256(BODY).hexdigest())
@@ -74,6 +79,7 @@ RELEASE = {
     '/t/connect-v1.2.3/SHA256SUMS': RELEASE_SUMS,
     '/t/connect-v1.2.3/anyray-connect-test': b'tampered-connect-binary\n',
     '/n/connect-v1.2.3/SHA256SUMS': RELEASE_SUMS,
+    '/quiet/connect-v1.2.3/SHA256SUMS': RELEASE_SUMS,
     '/noschema/latest.json': b'{"version":"1.2.3","tag":"connect-v1.2.3"}',
     '/htmlptr/latest.json': b'{"schemaVersion":1,"version":"1.2.3","tag":"connect-v1.2.3"}',
     '/array/latest.json': b'[{"schemaVersion":1,"version":"1.2.3","tag":"connect-v1.2.3"}]',
@@ -120,7 +126,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         with open('requests.log', 'a') as log:
             log.write('%s\n' % self.path)
-        if self.path.startswith('/spa/'):
+        if self.path.startswith(('/silent/', '/quiet/')) and not (
+                self.path.startswith('/quiet/') and self.path.endswith('SHA256SUMS')):
+            time.sleep(60)
+        elif self.path == '/stall':
+            start = int((self.headers.get('Range') or 'bytes=0-').split('=')[1].split('-')[0])
+            self.send_response(206 if start else 200)
+            if start:
+                self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, len(BODY) - 1, len(BODY)))
+            self.send_header('Content-Length', str(len(BODY) - start))
+            self.end_headers()
+            self.wfile.write(b'' if start else BODY[:100_000])
+            self.wfile.flush()
+            time.sleep(60)
+        elif self.path == '/drip':
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(BODY)))
+            self.end_headers()
+            for at in range(0, len(BODY), 20_000):
+                self.wfile.write(BODY[at:at + 20_000])
+                self.wfile.flush()
+                time.sleep(0.5)
+        elif self.path.startswith('/spa/'):
             self.send_response(200)
             self.send_header('Content-Type', 'text/html')
             self._send(SPA, len(SPA))
@@ -201,7 +228,23 @@ fi
 fail() { echo "connect-download: $*" >&2; exit 1; }
 
 # --- connect.sh -------------------------------------------------------------
+eval "$(grep '^time_left() ' "$root/connect.sh" || echo 'fail "sh limits: no time_left in connect.sh"')"
 eval "$(awk '/^download_resumable\(\) \{/,/^\}$/' "$root/connect.sh")"
+limits="$(grep -E '^(STALL_SECONDS|SUMS_SECONDS|DOWNLOAD_SECONDS)=[0-9]+$' "$root/connect.sh" || true)"
+[ "$(printf '%s\n' "$limits" | grep -c .)" = 3 ] || fail "sh limits: not all three are set in connect.sh"
+eval "$limits"
+DEADLINE=$(($(date +%s) + DOWNLOAD_SECONDS))
+# Runs its arguments and fails when they take longer than $1 seconds. Stopping
+# the stub then ends the transfer a hung curl is still waiting on.
+within() {
+  _limit="$1"; shift; _from="$(date +%s)"; _rc=0
+  (sleep "$_limit"; kill "$server_pid") >/dev/null 2>&1 &
+  _watchdog=$!
+  "$@" >/dev/null 2>&1 || _rc=$?
+  kill "$_watchdog" 2>/dev/null || true
+  [ $(($(date +%s) - _from)) -le "$_limit" ] || fail "sh limits: '$*' was still waiting after ${_limit}s"
+  return "$_rc"
+}
 # Trust the stub's self-signed cert without touching the installer's own flags.
 # shellcheck disable=SC2329  # invoked indirectly, from the eval'd helper above
 curl() { command curl --cacert "$work/cert.pem" "$@"; }
@@ -216,7 +259,17 @@ download_resumable "${base}/norange" b.bin 4 >/dev/null 2>&1 || fail "sh case 2:
 if download_resumable "${base}/dead" c.bin 2 >/dev/null 2>&1; then
   fail "sh case 3: reported success on a transfer that never completed"
 fi
-echo "connect.sh download: 3/3 cases OK"
+
+# shellcheck disable=SC2034  # read by the lifted helpers
+STALL_SECONDS=2 SUMS_SECONDS=2
+: > requests.log
+if within 30 download_resumable "${base}/stall" d.bin 4; then fail "sh stall: reported success"; fi
+[ "$(grep -c '^/stall' requests.log)" = 2 ] || fail "sh stall: a host that sends nothing more was not left after one resume"
+[ "$(wc -c < d.bin | tr -d ' ')" = 100000 ] || fail "sh stall: the resume did not keep the bytes it had"
+DEADLINE=$(($(date +%s) + 4))
+if within 8 download_resumable "${base}/drip" e.bin 4; then fail "sh drip: reported success"; fi
+if within 1 download_resumable "${base}/ranged" f.bin 4; then fail "sh drip: started a download past the limit"; fi
+echo "connect.sh download: 5/5 cases OK"
 
 # --- connect.sh release hosts (ANY-2024) -------------------------------------
 eval "$(grep '^_digits_only() ' "$root/connect.sh")"
@@ -295,12 +348,36 @@ fetch_release "$h/t/connect-v1.2.3 $h/g/connect-v1.2.3" 2>/dev/null || fail "hos
 [ "$(sha "$dl")" != "$(awk '$2=="anyray-connect-test" {print $1}' "${tmp}/SHA256SUMS")" ] \
   || fail "hosts tamper: the stub did not alter the bytes"
 
+for quiet in silent quiet; do
+  : > requests.log
+  # shellcheck disable=SC2034  # read by the lifted fetch_from
+  MIRROR="$h/$quiet"
+  within 15 fetch_release "$h/$quiet/connect-v1.2.3 $h/g/connect-v1.2.3" || fail "hosts ${quiet}: no fallback"
+  [ "$BASE" = "$h/g/connect-v1.2.3" ] || fail "hosts ${quiet}: installed from ${BASE}"
+  [ "$(sha "$dl")" = "$release_want" ] || fail "hosts ${quiet}: wrong bytes"
+done
+
+# The first host uses up the whole limit: the next one is not asked at all.
+: > requests.log
+MIRROR="$h/quiet"
+# shellcheck disable=SC2034  # read by the lifted helpers
+STALL_SECONDS=60 DOWNLOAD_SECONDS=3
+if within 10 fetch_release "$h/quiet/connect-v1.2.3 $h/g/connect-v1.2.3"; then fail "hosts limit: reported success"; fi
+[ "$(asked /quiet/connect-v1.2.3/anyray-connect-test)" = 1 ] || fail "hosts limit: the first host was not asked for the binary"
+[ "$(asked /g/)" = 0 ] || fail "hosts limit: the next host was asked after the limit"
+# A host that never sends its checksum file cannot outlast the limit either.
+MIRROR="$h/silent"
+# shellcheck disable=SC2034  # read by the lifted fetch_from
+SUMS_SECONDS=30
+if within 10 fetch_release "$h/silent/connect-v1.2.3"; then fail "hosts limit: reported success"; fi
+eval "$limits"
+
 MIRROR="$closed"
 if fetch_release "$closed/connect-v1.2.3 $closed/github" 2>/dev/null; then
   fail "hosts none: reported success with no host answering"
 fi
 unset -f curl
-echo "connect.sh release hosts: 9/9 cases OK"
+echo "connect.sh release hosts: 12/12 cases OK"
 
 # --- connect.ps1 ------------------------------------------------------------
 if ! command -v pwsh >/dev/null 2>&1; then

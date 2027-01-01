@@ -1,0 +1,40 @@
+{{- if index .Chart.Annotations "anyray.ai/test-build" }}
+TEST BUILD: the images come from a test registry. Do not release this chart.
+{{ end }}
+Anyray {{ .Chart.AppVersion }} (chart {{ .Chart.Version }}) is installed as "{{ .Release.Name }}" in namespace {{ .Release.Namespace }}.
+
+The pods start once these Secrets exist in this namespace:
+
+{{- if eq .Values.topology "region" }}
+  {{ .Values.secretName }}: ANYRAY_REGION_TOKEN, ANYRAY_OPTIMIZER_TOKEN
+{{- else }}
+  {{ .Values.secretName }}: ANYRAY_ADMIN_TOKEN, ANYRAY_OPTIMIZER_TOKEN, ANYRAY_CONTENT_KEY,
+    ANYRAY_DEPLOYMENT_TOKEN, ANYRAY_PSEUDONYM_SALT
+{{- end }}
+  {{ .Values.postgres.external.databaseUrlSecretKeyRef.name }}: {{ .Values.postgres.external.databaseUrlSecretKeyRef.key }}, the PostgreSQL connection URL
+
+Watch the gateway come up:
+
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "anyray.fullname" . }}-gateway
+{{- if eq .Values.topology "region" }}
+
+Region gateway: {{ include "anyray.gatewayPublicUrl" . | default "(no host set)" }}/v1
+Health:         GET /region-health on that host; management stays on home.
+A region gateway stays not ready while its version is newer than home: upgrade home first.
+{{- else if .Values.host }}
+
+Console:  https://{{ .Values.host }}/
+Gateway:  https://{{ .Values.host }}/v1
+{{- else }}
+
+No `host` is set. Reach the console with a port-forward:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "anyray.fullname" . }}-proxy 3000:3000
+{{- end }}
+{{- if eq .Values.topology "split" }}
+Inference: {{ .Values.inference.host | default .Values.host | printf "https://%s/v1" }}
+{{- end }}
+
+Versions change only through `helm upgrade` to a newer chart version.
+
+Docs: https://docs.anyray.ai

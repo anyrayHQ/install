@@ -1,0 +1,59 @@
+name: Marketplace EKS templates
+
+# Builds the two AWS Marketplace EKS templates with placeholder names and checks them. Creates nothing in AWS.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'aws/marketplace-eks/**'
+      - 'aws/anyray-quicklaunch.template.yaml'
+      - 'helm/**'
+      - 'ci/test-marketplace-eks-templates.py'
+      - '.github/workflows/aws-marketplace-eks.yml'
+  pull_request:
+    paths:
+      - 'aws/marketplace-eks/**'
+      - 'aws/anyray-quicklaunch.template.yaml'
+      - 'helm/**'
+      - 'ci/test-marketplace-eks-templates.py'
+      - '.github/workflows/aws-marketplace-eks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  templates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Fetch Helm 3
+        uses: ./.github/actions/fetch-pinned
+        with:
+          url: https://get.helm.sh/helm-v3.22.2-linux-amd64.tar.gz
+          sha256: ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd
+          dest: ${{ runner.temp }}/helm3.tgz
+
+      - name: Install Helm 3 and the Python tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/helm3"
+          tar -xzf "$RUNNER_TEMP/helm3.tgz" -C "$RUNNER_TEMP/helm3" --strip-components 1 linux-amd64/helm
+          echo "$RUNNER_TEMP/helm3" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet -r aws/marketplace-eks/requirements.txt
+
+      - name: Template contract and function tests
+        run: '"$RUNNER_TEMP/venv/bin/python" ci/test-marketplace-eks-templates.py'
+
+      - name: Build and cfn-lint the templates
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/venv/bin/python" aws/marketplace-eks/build_templates.py \
+            --registry 709825985650.dkr.ecr.us-east-1.amazonaws.com/example-seller \
+            --chart-version 0.0.0 --out-dir "$RUNNER_TEMP/templates"
+          "$RUNNER_TEMP/venv/bin/cfn-lint" --regions us-east-1 il-central-1 me-central-1 me-south-1 \
+            af-south-1 -- "$RUNNER_TEMP"/templates/*.yaml
